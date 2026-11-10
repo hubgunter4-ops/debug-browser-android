@@ -20,6 +20,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -94,9 +95,11 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this); root.addView(webView, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout tools = new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL); tools.setPadding(dp(3), 0, dp(3), 0); tools.setBackgroundColor(Color.rgb(15,17,21));
-        addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Red"); addTool(tools, "DOM", "DOM"); addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP");
-        Button perf = button("Rendimiento"); perf.setTextSize(10); perf.setOnClickListener(v -> showPerformance()); tools.addView(perf, new LinearLayout.LayoutParams(0, dp(38), 1));
-        root.addView(tools);
+        addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "DETAIL", "Detalle"); addTool(tools, "BLOCK", "Bloqueo");
+        addTool(tools, "THROTTLE", "Red simulada"); addTool(tools, "CACHE", "Caché"); addTool(tools, "COOKIES", "Cookies"); addTool(tools, "SOCKETS", "Sockets");
+        addTool(tools, "SECURITY", "Seguridad"); addTool(tools, "EXPORT", "Exportar"); addTool(tools, "TIMELINE", "Timeline"); addTool(tools, "DOM", "DOM");
+        addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP"); addTool(tools, "PERF", "Rendimiento");
+        HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(false); toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
 
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
         LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(8), dp(2), dp(5), dp(2));
@@ -115,8 +118,8 @@ public class MainActivity extends Activity {
     }
 
     private void addTool(LinearLayout row, String key, String label) {
-        Button b = button(label); b.setTextSize(11); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); renderPanel(); });
-        row.addView(b, new LinearLayout.LayoutParams(0, dp(38), 1));
+        Button b = button(label); b.setTextSize(10); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); renderPanel(); });
+        row.addView(b, new LinearLayout.LayoutParams(dp(92), dp(38)));
     }
 
     private void navigate(String raw) {
@@ -149,6 +152,31 @@ public class MainActivity extends Activity {
         } else if (activePanel.equals("CDP")) {
             addPanelText(BuildConfig.DEBUG ? "CDP disponible en modo debug: conecta Chrome DevTools para ver frames, scopes y breakpoints." : "CDP está desactivado en esta compilación de producción.", Color.LTGRAY);
             Button instructions = button("Ver instrucciones de conexión CDP"); instructions.setOnClickListener(v -> showCdpInstructions()); panelContent.addView(instructions);
+        } else if (activePanel.equals("PERF")) {
+            showToolView("Rendimiento", "LISTO", "Métricas Navigation Timing de la página actual.", "Carga", "DOMContentLoaded", "Transferencia");
+            Button details = button("Ver métricas detalladas"); details.setOnClickListener(v -> showPerformance()); panelContent.addView(details);
+        } else if (activePanel.equals("RED")) {
+            showToolView("Solicitudes", BuildConfig.DEBUG ? "CAPTURANDO" : "LIMITADO", "Vista independiente de Network CDP: requestId, método, URL, status, tipo y timing.", "0 solicitudes", "0 errores", "0 B");
+        } else if (activePanel.equals("DETAIL")) {
+            showToolView("Detalle de solicitud", "SELECCIONA", "Selecciona una solicitud para consultar headers, payload, response, timing e initiator.", "Headers", "Payload", "Response");
+        } else if (activePanel.equals("BLOCK")) {
+            showToolView("Bloqueo e interceptación", "INACTIVO", "Reglas aisladas de bloqueo, redirección, respuesta simulada y fallo controlado.", "0 reglas", "0 bloqueadas", "0 reemplazos");
+            Button rules = button("Administrar reglas"); rules.setOnClickListener(v -> showResult("Reglas de bloqueo", "Aún no hay reglas configuradas.")); panelContent.addView(rules);
+        } else if (activePanel.equals("THROTTLE")) {
+            showToolView("Simulación de red", "NORMAL", "Perfil independiente de latencia, subida, descarga y modo offline.", "Latencia: 0 ms", "Descarga: ilimitada", "Offline: no");
+        } else if (activePanel.equals("CACHE")) {
+            showToolView("Caché y Service Workers", "HABILITADA", "Controles aislados para caché, recarga limpia, IndexedDB y Service Workers.", "Cache: activa", "Service Workers: pendiente", "IndexedDB: pendiente");
+        } else if (activePanel.equals("COOKIES")) {
+            showToolView("Cookies y headers", "DOMINIO ACTUAL", "Vista protegida de cookies, atributos, headers temporales y datos sensibles ocultos.", "Cookies: pendiente", "Secure: pendiente", "HttpOnly: oculto");
+        } else if (activePanel.equals("SOCKETS")) {
+            showToolView("WebSockets y SSE", "SIN CONEXIONES", "Conexiones, frames, mensajes SSE, reconexiones y códigos de cierre.", "0 WebSockets", "0 frames", "0 SSE");
+        } else if (activePanel.equals("SECURITY")) {
+            showToolView("Seguridad TLS", "PENDIENTE CDP", "TLS, certificados, mixed content, HTTP bloqueado y redirecciones HTTPS.", "TLS: pendiente", "Certificado: pendiente", "Mixed content: pendiente");
+        } else if (activePanel.equals("EXPORT")) {
+            showToolView("Exportación", "LISTO", "Exporta datos sin mezclar fuentes: HAR, JSON, CSV, cURL o respuesta individual.", "HAR", "JSON", "cURL");
+            Button export = button("Preparar exportación"); export.setOnClickListener(v -> exportRecords()); panelContent.addView(export);
+        } else if (activePanel.equals("TIMELINE")) {
+            showToolView("Timeline de red", "SIN DATOS", "Vista temporal correlacionada por requestId, loaderId, frameId y timestamp.", "0 solicitudes", "0 ms", "0 B");
         } else {
             List<String> records = activePanel.equals("RED") ? networkRecords : consoleRecords;
             String query = filterInput.getText().toString().toLowerCase(Locale.ROOT);
@@ -162,6 +190,12 @@ public class MainActivity extends Activity {
         }
     }
     private void addPanelText(String text, int color) { TextView row = new TextView(this); row.setText(text); row.setTextSize(11); row.setTextColor(color); row.setPadding(dp(4), dp(5), dp(4), dp(5)); panelContent.addView(row); }
+
+    private void showToolView(String title, String state, String description, String metricOne, String metricTwo, String metricThree) {
+        addPanelText(title + "   •   " + state, Color.rgb(105, 205, 255));
+        addPanelText(description, Color.LTGRAY);
+        addPanelText("────────────────────────\n" + metricOne + "\n" + metricTwo + "\n" + metricThree, Color.rgb(215, 220, 230));
+    }
 
     private void showCdpInstructions() {
         String text = BuildConfig.DEBUG

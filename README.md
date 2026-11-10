@@ -39,3 +39,9 @@ Los builds `debug` habilitan `WebView.setWebContentsDebuggingEnabled(true)` y pe
 5. Abre la página de BrowserDebug desde la lista de targets. En **Sources** podrás usar breakpoints y ver `callFrames`, scopes, variables, pausa, continuar, step over y step into.
 
 El protocolo CDP permanece fuera de la APK release: la app no abre puertos de red para depuración y no añade un permiso de Internet adicional para esta función. Para incrustar un panel CDP dentro de la propia app habría que crear un cliente WebSocket/LocalSocket específico y mantenerlo por versión de Android System WebView; Chrome DevTools es el cliente soportado y más estable.
+
+## Portada y vistas del inspector
+
+La aplicación inicia con `SplashActivity`, que reproduce `app/src/main/res/raw/browserdebug_startup.mp4` y abre BrowserDebug al terminar o al tocar la pantalla. El vídeo adjunto es de 3 segundos, 720×1280, H.264 y sin pista de audio.
+
+El inspector utiliza vistas independientes: Consola, Solicitudes, Detalle, Bloqueo, Red simulada, Caché, Cookies, Sockets, Seguridad, Exportar, Timeline, DOM, Datos, CDP y Rendimiento. Cada vista tiene su propio estado e indicadores; la correlación futura se hará solo con identificadores CDP como `requestId`, `loaderId`, `frameId` y marcas de tiempo.
