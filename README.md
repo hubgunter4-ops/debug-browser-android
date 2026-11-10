@@ -18,3 +18,10 @@ This is an Android Studio source project, not a built APK. A proprietary commerc
 - This is a prototype, not a hardened general-purpose browser and not a full Chrome DevTools Protocol inspector. WebView console/network callbacks expose less information than desktop DevTools.
 - JavaScript and DOM storage are enabled for normal browsing. Data inspection operates in the current page's origin. Cookie clearing only handles cookies returned for the current URL and may not remove cookies with other path/domain scopes.
 - Build/run has not been verified in this environment (Android SDK/Gradle are unavailable). Add bookmarks, tabs, private mode, download handling, permissions/security UX, and proper search-engine settings before production use.
+
+## GitHub Actions y releases
+
+- Cada `push` a `main`, pull request hacia `main` o ejecución manual compila `app-debug.apk` y lo publica como artefacto temporal.
+- Para publicar una actualización, crea y sube un tag con formato `vMAJOR.MINOR.PATCH`, por ejemplo: `git tag v1.0.0 && git push origin v1.0.0`.
+- El workflow de release compila el APK y crea una GitHub Release con notas automáticas y el archivo adjunto.
+- Las releases se publican únicamente desde tags `v*`; los pushes normales no crean releases.
