@@ -3,6 +3,9 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.zapia.debugbrowser'
     compileSdk 35
+    buildFeatures {
+        buildConfig = true
+    }
     defaultConfig {
         applicationId 'com.zapia.debugbrowser'
         minSdk 23
