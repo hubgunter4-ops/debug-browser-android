@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <application
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:label="Debug Browser"
+        android:label="BrowserDebug"
+        android:icon="@drawable/browserdebug_logo"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
