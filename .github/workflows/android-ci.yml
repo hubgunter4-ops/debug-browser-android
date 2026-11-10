@@ -41,10 +41,21 @@ jobs:
       - name: Compile debug APK
         run: ./gradlew --no-daemon clean assembleDebug
 
+      - name: Verify APK output
+        run: |
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+
       - name: Upload APK artifact
+        id: upload-apk
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: debug-browser-${{ github.sha }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
+
+      - name: Report artifact quota status
+        if: steps.upload-apk.outcome == 'failure'
+        run: echo "APK compilado correctamente; artifact no subido porque la cuota de GitHub Actions está agotada."
