@@ -94,7 +94,7 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this); root.addView(webView, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout tools = new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL); tools.setPadding(dp(3), 0, dp(3), 0); tools.setBackgroundColor(Color.rgb(15,17,21));
-        addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Red"); addTool(tools, "DOM", "DOM"); addTool(tools, "DATOS", "Datos");
+        addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Red"); addTool(tools, "DOM", "DOM"); addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP");
         Button perf = button("Rendimiento"); perf.setTextSize(10); perf.setOnClickListener(v -> showPerformance()); tools.addView(perf, new LinearLayout.LayoutParams(0, dp(38), 1));
         root.addView(tools);
 
@@ -146,6 +146,9 @@ public class MainActivity extends Activity {
             addPanelText("Almacenamiento del dominio actual", Color.LTGRAY);
             Button inspect = button("Ver localStorage y sessionStorage"); inspect.setOnClickListener(v -> inspectStorage()); panelContent.addView(inspect);
             Button clear = button("Borrar almacenamiento y cookies de este sitio"); clear.setOnClickListener(v -> clearSiteData()); panelContent.addView(clear);
+        } else if (activePanel.equals("CDP")) {
+            addPanelText(BuildConfig.DEBUG ? "CDP disponible en modo debug: conecta Chrome DevTools para ver frames, scopes y breakpoints." : "CDP está desactivado en esta compilación de producción.", Color.LTGRAY);
+            Button instructions = button("Ver instrucciones de conexión CDP"); instructions.setOnClickListener(v -> showCdpInstructions()); panelContent.addView(instructions);
         } else {
             List<String> records = activePanel.equals("RED") ? networkRecords : consoleRecords;
             String query = filterInput.getText().toString().toLowerCase(Locale.ROOT);
@@ -159,6 +162,17 @@ public class MainActivity extends Activity {
         }
     }
     private void addPanelText(String text, int color) { TextView row = new TextView(this); row.setText(text); row.setTextSize(11); row.setTextColor(color); row.setPadding(dp(4), dp(5), dp(4), dp(5)); panelContent.addView(row); }
+
+    private void showCdpInstructions() {
+        String text = BuildConfig.DEBUG
+                ? "1. Instala este APK debug y conecta ADB.\n\n"
+                + "2. PID: adb shell pidof com.zapia.debugbrowser\n\n"
+                + "3. Socket: adb forward tcp:9222 localabstract:webview_devtools_remote_<PID>\n\n"
+                + "4. Abre chrome://inspect/#devices en Chrome.\n\n"
+                + "5. En Sources encontrarás callFrames, scopes, breakpoints, pausa, continuar y step-over/step-into."
+                : "Esta función solo está disponible en builds debug.";
+        showResult("Chrome DevTools Protocol", text);
+    }
 
     private void inspectTouchedElement() {
         float scale = webView.getScale() * getResources().getDisplayMetrics().density; float x = lastTouchX / scale; float y = lastTouchY / scale;
