@@ -21,11 +21,13 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.airbnb.lottie.LottieAnimationView;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -194,7 +196,22 @@ public class MainActivity extends Activity {
     private void showToolView(String title, String state, String description, String metricOne, String metricTwo, String metricThree) {
         addPanelText(title + "   •   " + state, Color.rgb(105, 205, 255));
         addPanelText(description, Color.LTGRAY);
+        if (state.equals("CAPTURANDO") || state.equals("PENDIENTE CDP") || state.equals("NORMAL")) {
+            panelContent.addView(lottie(R.raw.browserdebug_loading), new LinearLayout.LayoutParams(-1, dp(68)));
+        } else if (state.equals("SIN DATOS") || state.equals("SIN CONEXIONES") || state.equals("SELECCIONA")) {
+            panelContent.addView(lottie(R.raw.browserdebug_empty_state), new LinearLayout.LayoutParams(-1, dp(82)));
+        }
         addPanelText("────────────────────────\n" + metricOne + "\n" + metricTwo + "\n" + metricThree, Color.rgb(215, 220, 230));
+    }
+
+    private LottieAnimationView lottie(int rawResource) {
+        LottieAnimationView animation = new LottieAnimationView(this);
+        animation.setAnimation(rawResource);
+        animation.setRepeatCount(-1);
+        animation.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        animation.setBackgroundColor(Color.TRANSPARENT);
+        animation.playAnimation();
+        return animation;
     }
 
     private void showCdpInstructions() {
