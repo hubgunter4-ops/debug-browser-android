@@ -25,3 +25,17 @@ This is an Android Studio source project, not a built APK. A proprietary commerc
 - Para publicar una actualización, crea y sube un tag con formato `vMAJOR.MINOR.PATCH`, por ejemplo: `git tag v1.0.0 && git push origin v1.0.0`.
 - El workflow de release compila el APK y crea una GitHub Release con notas automáticas y el archivo adjunto.
 - Las releases se publican únicamente desde tags `v*`; los pushes normales no crean releases.
+
+## Frames de ejecución mediante CDP
+
+Los builds `debug` habilitan `WebView.setWebContentsDebuggingEnabled(true)` y permiten conectar Chrome DevTools al WebView real. Los builds de producción mantienen esta función desactivada.
+
+1. Instala el APK debug en un dispositivo o emulador y conecta ADB.
+2. Obtén el PID de la app:
+   `adb shell pidof com.zapia.debugbrowser`
+3. Expón el socket CDP del WebView:
+   `adb forward tcp:9222 localabstract:webview_devtools_remote_<PID>`
+4. Abre `chrome://inspect/#devices` en Chrome y configura `localhost:9222` si no aparece automáticamente.
+5. Abre la página de BrowserDebug desde la lista de targets. En **Sources** podrás usar breakpoints y ver `callFrames`, scopes, variables, pausa, continuar, step over y step into.
+
+El protocolo CDP permanece fuera de la APK release: la app no abre puertos de red para depuración y no añade un permiso de Internet adicional para esta función. Para incrustar un panel CDP dentro de la propia app habría que crear un cliente WebSocket/LocalSocket específico y mantenerlo por versión de Android System WebView; Chrome DevTools es el cliente soportado y más estable.
