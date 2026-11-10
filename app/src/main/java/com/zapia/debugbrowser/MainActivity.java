@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Process;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -41,8 +42,10 @@ public class MainActivity extends Activity {
     private String activePanel = "CONSOLA";
     private final List<String> consoleRecords = new ArrayList<>();
     private final List<String> networkRecords = new ArrayList<>();
+    private final List<String> cdpNetworkRecords = new ArrayList<>();
     private static final int MAX_RECORDS = 400;
     private float lastTouchX, lastTouchY;
+    private CdpNetworkClient cdpNetworkClient;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -82,6 +85,13 @@ public class MainActivity extends Activity {
             if (event.getAction() == MotionEvent.ACTION_UP) { lastTouchX = event.getX(); lastTouchY = event.getY(); }
             return false;
         });
+        if (BuildConfig.DEBUG) {
+            cdpNetworkClient = new CdpNetworkClient(Process.myPid(), new CdpNetworkClient.Listener() {
+                @Override public void onStatus(String message) { addConsole("CDP", message, "cdp-network"); }
+                @Override public void onNetworkRecord(String record) { addCdpNetwork(record); }
+            });
+            cdpNetworkClient.start();
+        }
         webView.loadUrl("https://example.com");
     }
 
@@ -159,6 +169,7 @@ public class MainActivity extends Activity {
             Button details = button("Ver métricas detalladas"); details.setOnClickListener(v -> showPerformance()); panelContent.addView(details);
         } else if (activePanel.equals("RED")) {
             showToolView("Solicitudes", BuildConfig.DEBUG ? "CAPTURANDO" : "LIMITADO", "Vista independiente de Network CDP: requestId, método, URL, status, tipo y timing.", "0 solicitudes", "0 errores", "0 B");
+            renderCdpNetworkRecords();
         } else if (activePanel.equals("DETAIL")) {
             showToolView("Detalle de solicitud", "SELECCIONA", "Selecciona una solicitud para consultar headers, payload, response, timing e initiator.", "Headers", "Payload", "Response");
         } else if (activePanel.equals("BLOCK")) {
@@ -192,6 +203,22 @@ public class MainActivity extends Activity {
         }
     }
     private void addPanelText(String text, int color) { TextView row = new TextView(this); row.setText(text); row.setTextSize(11); row.setTextColor(color); row.setPadding(dp(4), dp(5), dp(4), dp(5)); panelContent.addView(row); }
+
+    private void addCdpNetwork(String record) {
+        synchronized (cdpNetworkRecords) { appendLimited(cdpNetworkRecords, record); }
+        runOnUiThread(() -> { if (activePanel.equals("RED")) renderPanel(); });
+    }
+
+    private void renderCdpNetworkRecords() {
+        synchronized (cdpNetworkRecords) {
+            if (cdpNetworkRecords.isEmpty()) {
+                addPanelText("CDP aún no ha recibido eventos de Network.", Color.LTGRAY);
+                return;
+            }
+            addPanelText("Eventos CDP Network · " + cdpNetworkRecords.size(), Color.rgb(105, 205, 255));
+            for (int i = cdpNetworkRecords.size() - 1; i >= 0; i--) addPanelText(cdpNetworkRecords.get(i), Color.rgb(215, 220, 230));
+        }
+    }
 
     private void showToolView(String title, String state, String description, String metricOne, String metricTwo, String metricThree) {
         addPanelText(title + "   •   " + state, Color.rgb(105, 205, 255));
@@ -271,5 +298,5 @@ public class MainActivity extends Activity {
     private Button button(String text) { Button b=new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setAllCaps(false); b.setPadding(0,0,0,0); return b; }
     private int dp(int value) { return (int)(value*getResources().getDisplayMetrics().density+0.5f); }
     @Override public void onBackPressed() { if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed(); }
-    @Override protected void onDestroy() { if (webView != null) webView.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { if (cdpNetworkClient != null) cdpNetworkClient.stop(); if (webView != null) webView.destroy(); super.onDestroy(); }
 }
