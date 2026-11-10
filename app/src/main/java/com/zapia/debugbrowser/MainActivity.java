@@ -1,0 +1,209 @@
+package com.zapia.debugbrowser;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.webkit.CookieManager;
+import android.webkit.ConsoleMessage;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+    private WebView webView;
+    private EditText address, filterInput;
+    private LinearLayout panelContent;
+    private TextView status;
+    private String activePanel = "CONSOLA";
+    private final List<String> consoleRecords = new ArrayList<>();
+    private final List<String> networkRecords = new ArrayList<>();
+    private static final int MAX_RECORDS = 400;
+    private float lastTouchX, lastTouchY;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        buildUi();
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.getSettings().setDomStorageEnabled(true);
+        webView.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return false; }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                WebResourceResponse response = super.shouldInterceptRequest(view, request);
+                if (request != null) {
+                    String method = request.getMethod();
+                    String url = request.getUrl().toString();
+                    String resource = request.isForMainFrame() ? "DOCUMENTO" : "RECURSO";
+                    String result = response == null ? "Estado HTTP no expuesto por WebView" : ("HTTP " + response.getStatusCode() + " " + response.getMimeType());
+                    addNetwork(String.format(Locale.US, "%s  %s  %s\n%s", method, resource, url, result));
+                }
+                return response;
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                address.setText(url);
+                status.setText("Listo");
+                addConsole("INFO", "Página cargada: " + url, "browser");
+            }
+        });
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onConsoleMessage(ConsoleMessage message) {
+                addConsole(message.messageLevel().name(), message.message(), message.sourceId() + ":" + message.lineNumber());
+                return true;
+            }
+            @Override public void onProgressChanged(WebView view, int progress) {
+                status.setText(progress < 100 ? "Cargando " + progress + "%" : "Listo");
+            }
+        });
+        webView.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_UP) { lastTouchX = event.getX(); lastTouchY = event.getY(); }
+            return false;
+        });
+        webView.loadUrl("https://example.com");
+    }
+
+    private void buildUi() {
+        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.rgb(20, 23, 29));
+        LinearLayout bar = new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL); bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        Button back = button("‹"); back.setOnClickListener(v -> { if (webView.canGoBack()) webView.goBack(); });
+        Button forward = button("›"); forward.setOnClickListener(v -> { if (webView.canGoForward()) webView.goForward(); });
+        address = new EditText(this); address.setSingleLine(true); address.setTextColor(Color.WHITE); address.setHintTextColor(Color.LTGRAY); address.setHint("URL o búsqueda"); address.setTextSize(14); address.setPadding(dp(9), 0, dp(9), 0); address.setBackgroundColor(Color.rgb(43, 48, 58)); address.setImeOptions(EditorInfo.IME_ACTION_GO);
+        address.setOnEditorActionListener((v, actionId, event) -> { if (actionId == EditorInfo.IME_ACTION_GO) { navigate(address.getText().toString()); return true; } return false; });
+        Button go = button("Ir"); go.setOnClickListener(v -> navigate(address.getText().toString()));
+        bar.addView(back, new LinearLayout.LayoutParams(dp(38), dp(44))); bar.addView(forward, new LinearLayout.LayoutParams(dp(38), dp(44))); bar.addView(address, new LinearLayout.LayoutParams(0, dp(44), 1)); bar.addView(go, new LinearLayout.LayoutParams(dp(44), dp(44))); root.addView(bar);
+
+        webView = new WebView(this); root.addView(webView, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout tools = new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL); tools.setPadding(dp(3), 0, dp(3), 0); tools.setBackgroundColor(Color.rgb(15,17,21));
+        addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Red"); addTool(tools, "DOM", "DOM"); addTool(tools, "DATOS", "Datos");
+        Button perf = button("Rendimiento"); perf.setTextSize(10); perf.setOnClickListener(v -> showPerformance()); tools.addView(perf, new LinearLayout.LayoutParams(0, dp(38), 1));
+        root.addView(tools);
+
+        LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
+        LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(8), dp(2), dp(5), dp(2));
+        TextView title = new TextView(this); title.setText("Inspector"); title.setTextColor(Color.WHITE); title.setTextSize(13);
+        status = new TextView(this); status.setText("Listo"); status.setTextColor(Color.LTGRAY); status.setTextSize(11); status.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        header.addView(title, new LinearLayout.LayoutParams(0, dp(32), 1)); header.addView(status, new LinearLayout.LayoutParams(dp(100), dp(32))); panel.addView(header);
+        filterInput = new EditText(this); filterInput.setSingleLine(true); filterInput.setTextColor(Color.WHITE); filterInput.setHintTextColor(Color.LTGRAY); filterInput.setHint("Filtrar registros"); filterInput.setTextSize(12); filterInput.setPadding(dp(8), 0, dp(8), 0); filterInput.setBackgroundColor(Color.rgb(43,48,58));
+        filterInput.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence s,int st,int c,int a){} public void onTextChanged(CharSequence s,int st,int before,int count){ renderPanel(); } public void afterTextChanged(android.text.Editable e){} });
+        panel.addView(filterInput, new LinearLayout.LayoutParams(-1, dp(36)));
+        ScrollView scroll = new ScrollView(this); panelContent = new LinearLayout(this); panelContent.setOrientation(LinearLayout.VERTICAL); panelContent.setPadding(dp(8), dp(3), dp(8), dp(8)); scroll.addView(panelContent); panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(150)));
+        LinearLayout actions = new LinearLayout(this); actions.setGravity(Gravity.RIGHT);
+        Button clear = button("Borrar"); clear.setTextSize(11); clear.setOnClickListener(v -> clearRecords());
+        Button export = button("Exportar"); export.setTextSize(11); export.setOnClickListener(v -> exportRecords());
+        actions.addView(clear, new LinearLayout.LayoutParams(dp(72), dp(34))); actions.addView(export, new LinearLayout.LayoutParams(dp(80), dp(34))); panel.addView(actions);
+        root.addView(panel); setContentView(root); renderPanel();
+    }
+
+    private void addTool(LinearLayout row, String key, String label) {
+        Button b = button(label); b.setTextSize(11); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); renderPanel(); });
+        row.addView(b, new LinearLayout.LayoutParams(0, dp(38), 1));
+    }
+
+    private void navigate(String raw) {
+        String input = raw.trim(); if (input.isEmpty()) return; String url;
+        if (input.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) url = input;
+        else if (input.contains(".") && !input.contains(" ")) url = "https://" + input;
+        else url = "https://www.google.com/search?q=" + Uri.encode(input);
+        webView.loadUrl(url); status.setText("Cargando…");
+    }
+
+    private void addConsole(String level, String message, String source) {
+        String entry = String.format(Locale.US, "[%s] %s\n%s", level, message, source);
+        runOnUiThread(() -> { appendLimited(consoleRecords, entry); if (activePanel.equals("CONSOLA")) renderPanel(); });
+    }
+    private void addNetwork(String entry) {
+        synchronized (networkRecords) { appendLimited(networkRecords, entry); }
+        runOnUiThread(() -> { if (activePanel.equals("RED")) renderPanel(); });
+    }
+    private void appendLimited(List<String> records, String entry) { synchronized (records) { if (records.size() >= MAX_RECORDS) records.remove(0); records.add(entry); } }
+
+    private void renderPanel() {
+        if (panelContent == null) return; panelContent.removeAllViews();
+        if (activePanel.equals("DOM")) {
+            addPanelText("Inspector DOM/CSS: toca un elemento de la página para examinarlo.", Color.LTGRAY);
+            Button inspect = button("Inspeccionar elemento tocado"); inspect.setOnClickListener(v -> inspectTouchedElement()); panelContent.addView(inspect);
+        } else if (activePanel.equals("DATOS")) {
+            addPanelText("Almacenamiento del dominio actual", Color.LTGRAY);
+            Button inspect = button("Ver localStorage y sessionStorage"); inspect.setOnClickListener(v -> inspectStorage()); panelContent.addView(inspect);
+            Button clear = button("Borrar almacenamiento y cookies de este sitio"); clear.setOnClickListener(v -> clearSiteData()); panelContent.addView(clear);
+        } else {
+            List<String> records = activePanel.equals("RED") ? networkRecords : consoleRecords;
+            String query = filterInput.getText().toString().toLowerCase(Locale.ROOT);
+            synchronized (records) {
+                for (int i = records.size()-1; i >= 0; i--) {
+                    String entry = records.get(i); if (!entry.toLowerCase(Locale.ROOT).contains(query)) continue;
+                    int color = entry.contains("ERROR") ? Color.rgb(255,120,120) : entry.contains("WARNING") || entry.contains("WARN") ? Color.rgb(255,205,100) : Color.rgb(215,220,230);
+                    addPanelText(entry, color);
+                }
+            }
+        }
+    }
+    private void addPanelText(String text, int color) { TextView row = new TextView(this); row.setText(text); row.setTextSize(11); row.setTextColor(color); row.setPadding(dp(4), dp(5), dp(4), dp(5)); panelContent.addView(row); }
+
+    private void inspectTouchedElement() {
+        float scale = webView.getScale() * getResources().getDisplayMetrics().density; float x = lastTouchX / scale; float y = lastTouchY / scale;
+        String js = "(function(){var e=document.elementFromPoint(" + x + "," + y + ");if(!e)return 'No se encontró elemento';var s=getComputedStyle(e);return 'Etiqueta: '+e.tagName.toLowerCase()+'\\nSelector: '+(e.id?'#'+e.id:e.tagName.toLowerCase()+(e.className&&typeof e.className==='string'?'.'+e.className.trim().replace(/\\s+/g,'.'):''))+'\\nTexto: '+(e.innerText||e.textContent||'').trim().slice(0,300)+'\\nHTML: '+e.outerHTML.slice(0,1000)+'\\n\\nCSS calculado: color='+s.color+'; background='+s.backgroundColor+'; font='+s.font+'; display='+s.display+'; margin='+s.margin+'; padding='+s.padding;})()";
+        webView.evaluateJavascript(js, value -> showResult("Elemento y estilos", unquote(value)));
+    }
+    private void inspectStorage() {
+        webView.evaluateJavascript("(function(){function dump(s){var o={};for(var i=0;i<s.length;i++){var k=s.key(i);o[k]=s.getItem(k)}return o}return JSON.stringify({url:location.origin,local:dump(localStorage),session:dump(sessionStorage)})})()", value -> showResult("Almacenamiento del sitio", unquote(value)));
+    }
+    private void clearSiteData() {
+        String pageUrl = webView.getUrl() == null ? "https://example.com" : webView.getUrl();
+        String host = Uri.parse(pageUrl).getHost();
+        webView.evaluateJavascript("try{localStorage.clear();sessionStorage.clear();'Almacenamiento borrado'}catch(e){e.message}", value -> {
+            CookieManager cookies = CookieManager.getInstance();
+            String cookieString = cookies.getCookie(pageUrl);
+            if (cookieString != null) {
+                for (String cookie : cookieString.split(";")) {
+                    String name = cookie.split("=", 2)[0].trim();
+                    cookies.setCookie(pageUrl, name + "=; Max-Age=0; Path=/; SameSite=Lax");
+                }
+            }
+            cookies.flush();
+            runOnUiThread(() -> { webView.reload(); Toast.makeText(this, "Datos locales y cookies accesibles del sitio borrados", Toast.LENGTH_SHORT).show(); addConsole("INFO", "Datos del sitio borrados: " + host, "inspector"); });
+        });
+    }
+    private void showPerformance() {
+        webView.evaluateJavascript("JSON.stringify((function(){var n=performance.getEntriesByType('navigation')[0];return n?{url:location.href,loadMs:Math.round(n.loadEventEnd),domContentLoadedMs:Math.round(n.domContentLoadedEventEnd),transferBytes:n.transferSize}: {url:location.href,loadMs:Math.round(performance.now())}})())", value -> showResult("Rendimiento de página", unquote(value)));
+    }
+    private String unquote(String value) {
+        if (value == null) return "(sin datos)";
+        try { return new org.json.JSONTokener(value).nextValue().toString(); } catch (Exception e) { return value; }
+    }
+    private void showResult(String title, String value) {
+        runOnUiThread(() -> new android.app.AlertDialog.Builder(this).setTitle(title).setMessage(value).setPositiveButton("Copiar", (d,w) -> { ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText(title,value)); Toast.makeText(this,"Copiado",Toast.LENGTH_SHORT).show(); }).setNegativeButton("Cerrar",null).show());
+    }
+    private void clearRecords() {
+        if (activePanel.equals("RED")) networkRecords.clear(); else consoleRecords.clear(); renderPanel();
+    }
+    private void exportRecords() {
+        List<String> records = activePanel.equals("RED") ? networkRecords : consoleRecords;
+        StringBuilder out = new StringBuilder("URL: ").append(webView.getUrl()).append("\n\n");
+        synchronized (records) { for (String record : records) out.append(record).append("\n\n"); }
+        Intent intent = new Intent(Intent.ACTION_SEND); intent.setType("text/plain"); intent.putExtra(Intent.EXTRA_SUBJECT, "Debug Browser - " + activePanel); intent.putExtra(Intent.EXTRA_TEXT, out.toString()); startActivity(Intent.createChooser(intent, "Exportar registros"));
+    }
+    private Button button(String text) { Button b=new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setAllCaps(false); b.setPadding(0,0,0,0); return b; }
+    private int dp(int value) { return (int)(value*getResources().getDisplayMetrics().density+0.5f); }
+    @Override public void onBackPressed() { if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed(); }
+    @Override protected void onDestroy() { if (webView != null) webView.destroy(); super.onDestroy(); }
+}
