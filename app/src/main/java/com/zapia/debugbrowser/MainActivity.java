@@ -16,6 +16,8 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.ConsoleMessage;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -77,6 +79,10 @@ public class MainActivity extends Activity {
     private CdpNetworkClient cdpNetworkClient;
     private String jsExpression = "";
     private String jsBundlesSummary;
+    private String xssPayload = "<img src=x onerror=alert('XSS')>";
+    private String xssTestResult;
+    private String xssAlertText;
+    private boolean xssTestActive;
 
     /** Repintado agrupado para fuentes de alta frecuencia (red, consola, CDP). */
     private void requestRender() {
@@ -121,6 +127,20 @@ public class MainActivity extends Activity {
             @Override public boolean onConsoleMessage(ConsoleMessage message) {
                 addConsole(message.messageLevel().name(), message.message(), message.sourceId() + ":" + message.lineNumber());
                 return true;
+            }
+            // Durante una prueba XSS los diálogos se capturan en vez de
+            // mostrarse, para detectar la ejecución sin bloquear la interfaz.
+            @Override public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                if (xssTestActive) { xssAlertText = message; result.confirm(); return true; }
+                return super.onJsAlert(view, url, message, result);
+            }
+            @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                if (xssTestActive) { xssAlertText = message; result.confirm(); return true; }
+                return super.onJsConfirm(view, url, message, result);
+            }
+            @Override public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+                if (xssTestActive) { xssAlertText = message; result.confirm(""); return true; }
+                return super.onJsPrompt(view, url, message, defaultValue, result);
             }
             @Override public void onProgressChanged(WebView view, int progress) {
                 status.setText(progress < 100 ? "Cargando " + progress + "%" : "Listo");
@@ -185,6 +205,8 @@ public class MainActivity extends Activity {
         else if (input.contains(".") && !input.contains(" ")) url = "https://" + input;
         else url = "https://www.google.com/search?q=" + Uri.encode(input);
         jsBundlesSummary = null;
+        xssTestResult = null;
+        xssTestActive = false;
         webView.loadUrl(url); status.setText("Cargando…");
     }
 
@@ -449,6 +471,27 @@ public class MainActivity extends Activity {
         if (jsBundlesSummary != null) addPanelText(jsBundlesSummary, Color.rgb(215, 220, 230));
         else addPanelText("Aún no se han analizado los bundles de esta página.", Color.LTGRAY);
 
+        addPanelText("Probar payload XSS", Color.WHITE);
+        addPanelText("Inyecta el payload en un contenedor de prueba de la página actual y detecta si ejecuta JavaScript (alert/confirm/prompt). Solo actúa en la página que tú cargaste.", Color.LTGRAY);
+        EditText xssInput = new EditText(this);
+        xssInput.setSingleLine(false);
+        xssInput.setTextColor(Color.WHITE);
+        xssInput.setHintTextColor(Color.LTGRAY);
+        xssInput.setHint("Ej.: <img src=x onerror=alert('XSS')>");
+        xssInput.setTextSize(12);
+        xssInput.setPadding(dp(8), dp(6), dp(8), dp(6));
+        xssInput.setBackgroundColor(Color.rgb(43, 48, 58));
+        xssInput.setText(xssPayload);
+        xssInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { xssPayload = s.toString(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        panelContent.addView(xssInput, new LinearLayout.LayoutParams(-1, dp(72)));
+        addPanelButton("Probar payload XSS", v -> testXssPayload());
+        addPanelButton("Ejemplo clásico", v -> { xssPayload = "<img src=x onerror=alert('XSS')>"; renderNow(); });
+        if (xssTestResult != null) addPanelText(xssTestResult, xssTestResult.startsWith("VULNERABLE") ? Color.rgb(255, 120, 120) : Color.rgb(215, 220, 230));
+
         addPanelText("Errores JS recientes", Color.WHITE);
         int errors = 0;
         synchronized (consoleRecords) {
@@ -469,6 +512,61 @@ public class MainActivity extends Activity {
                 + "return (r === undefined ? 'undefined' : (typeof r === 'object' ? JSON.stringify(r) : String(r)));"
                 + "}catch(e){return 'Error: ' + e;}})()";
         webView.evaluateJavascript(js, value -> showResult("Resultado JS", unquote(value)));
+    }
+
+    // Resolver expresiones XSS: inyecta el payload en un contenedor oculto
+    // de la página actual y comprueba si ejecuta JavaScript. Los payloads
+    // que empiezan por "javascript:" se evalúan como expresión JS; el resto
+    // se inyecta con innerHTML (los manejadores de eventos como onerror sí
+    // se ejecutan; las etiquetas <script> inyectadas así, no).
+    private void testXssPayload() {
+        String payload = xssPayload.trim();
+        if (payload.isEmpty()) { Toast.makeText(this, "Escribe un payload XSS", Toast.LENGTH_SHORT).show(); return; }
+        xssTestActive = true;
+        xssAlertText = null;
+        xssTestResult = "Probando payload…";
+        renderNow();
+        if (payload.toLowerCase(java.util.Locale.ROOT).startsWith("javascript:")) {
+            String code = payload.substring("javascript:".length());
+            String js = "(function(){try{var r = (" + code + ");"
+                    + "return (r === undefined ? 'undefined' : (typeof r === 'object' ? JSON.stringify(r) : String(r)));"
+                    + "}catch(e){return 'Error: ' + e;}})()";
+            webView.evaluateJavascript(js, value -> { xssTestResult = "Resultado del payload javascript:: " + unquote(value); xssTestActive = false; renderNow(); });
+            return;
+        }
+        String js = "(function(){try{"
+                + "var c = document.getElementById('browserdebug-xss-test');"
+                + "if (!c) { c = document.createElement('div'); c.id = 'browserdebug-xss-test'; c.style.display = 'none'; document.body.appendChild(c); }"
+                + "c.innerHTML = " + org.json.JSONObject.quote(payload) + ";"
+                + "return 'ok';"
+                + "}catch(e){return 'Error: ' + e;}})()";
+        webView.evaluateJavascript(js, value -> {
+            String inject = unquote(value);
+            if (inject.startsWith("Error")) { xssTestResult = "No se pudo inyectar el payload: " + inject; xssTestActive = false; renderNow(); return; }
+            webView.postDelayed(() -> webView.evaluateJavascript(
+                    "(function(){var c = document.getElementById('browserdebug-xss-test');"
+                    + "if (!c) return JSON.stringify({nodos: -1});"
+                    + "return JSON.stringify({nodos: c.childNodes.length, html: c.innerHTML.length});})()",
+                    check -> finishXssTest(check)), 800);
+        });
+    }
+
+    private void finishXssTest(String checkValue) {
+        try {
+            org.json.JSONObject check = new org.json.JSONObject(unquote(checkValue));
+            int nodes = check.optInt("nodos", -1);
+            if (xssAlertText != null) {
+                xssTestResult = "VULNERABLE — el payload ejecutó JavaScript y disparó un diálogo con el texto: «" + xssAlertText + "».";
+            } else if (nodes > 0) {
+                xssTestResult = "Inyectado sin ejecución: el payload quedó en el DOM (" + nodes + " nodos) pero no disparó alert/confirm/prompt. Prueba un payload basado en eventos (onerror, onload) o revisa la consola por errores.";
+            } else {
+                xssTestResult = "Sin ejecución: el payload no dejó nodos en el DOM ni disparó diálogos. La página parece neutralizarlo (o el payload no es válido en este contexto).";
+            }
+        } catch (Exception e) {
+            xssTestResult = "No se pudo comprobar el resultado: " + unquote(checkValue);
+        }
+        xssTestActive = false;
+        renderNow();
     }
 
     private void analyzeJsBundles() {
