@@ -13,7 +13,6 @@ import android.os.Process;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.ConsoleMessage;
@@ -32,6 +31,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.airbnb.lottie.LottieAnimationView;
+import com.airbnb.lottie.LottieComposition;
+import com.airbnb.lottie.LottieCompositionFactory;
 
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -62,8 +63,16 @@ public class MainActivity extends Activity {
         @Override public void run() { renderPending = false; renderPanel(); }
     };
     private boolean renderPending;
-    private LottieAnimationView loadingLottie;
-    private LottieAnimationView emptyLottie;
+    // Animaciones Lottie: en v1.1 se reutilizaba una única vista por animación
+    // y los paneles dejaron de funcionar (solo quedaba la consola). La vista
+    // reutilizada se desmontaba y volvía a montar en cada repintado, con la
+    // composición cargándose de forma asíncrona entre medias. Ahora cada
+    // repintado crea una vista nueva, como en v1.0, y lo que se cachea es la
+    // composición ya parseada, así no se vuelve a parsear el JSON de 526 KB.
+    private LottieComposition loadingComposition;
+    private LottieComposition emptyComposition;
+    private boolean loadingCompositionRequested;
+    private boolean emptyCompositionRequested;
     private float lastTouchX, lastTouchY;
     private CdpNetworkClient cdpNetworkClient;
 
@@ -188,8 +197,6 @@ public class MainActivity extends Activity {
 
     private void renderPanel() {
         if (panelContent == null) return;
-        if (loadingLottie != null) loadingLottie.pauseAnimation();
-        if (emptyLottie != null) emptyLottie.pauseAnimation();
         panelContent.removeAllViews();
         if (activePanel.equals("DOM")) {
             addPanelText("Inspector DOM/CSS: toca un elemento de la página para examinarlo.", Color.LTGRAY);
@@ -275,35 +282,41 @@ public class MainActivity extends Activity {
     private void showToolView(String title, String state, String description, String metricOne, String metricTwo, String metricThree) {
         addPanelText(title + "   •   " + state, Color.rgb(105, 205, 255));
         addPanelText(description, Color.LTGRAY);
+        // La animación es decorativa: si falla, el panel se muestra sin ella.
         if (state.equals("CAPTURANDO") || state.equals("PENDIENTE CDP") || state.equals("NORMAL")) {
-            LottieAnimationView animation = cachedLottie(R.raw.browserdebug_loading);
-            panelContent.addView(animation, new LinearLayout.LayoutParams(-1, dp(68)));
-            animation.playAnimation();
+            try { panelContent.addView(lottie(R.raw.browserdebug_loading), new LinearLayout.LayoutParams(-1, dp(68))); } catch (Exception ignored) { }
         } else if (state.equals("SIN DATOS") || state.equals("SIN CONEXIONES") || state.equals("SELECCIONA")) {
-            LottieAnimationView animation = cachedLottie(R.raw.browserdebug_empty_state);
-            panelContent.addView(animation, new LinearLayout.LayoutParams(-1, dp(82)));
-            animation.playAnimation();
+            try { panelContent.addView(lottie(R.raw.browserdebug_empty_state), new LinearLayout.LayoutParams(-1, dp(82))); } catch (Exception ignored) { }
         }
         addPanelText("────────────────────────\n" + metricOne + "\n" + metricTwo + "\n" + metricThree, Color.rgb(215, 220, 230));
     }
 
     /**
-     * Reutiliza una única vista por animación: setAnimation() parsea el JSON
-     * en el hilo principal (el de loading pesa 526 KB), así que hacerlo en
-     * cada repintado del panel era el mayor causante del congelamiento.
+     * Vista nueva en cada repintado, como en v1.0. La composición parseada se
+     * cachea aparte (se pide una sola vez por animación): los repintados
+     * siguientes usan setComposition() con la composición ya lista, sin
+     * volver a parsear el JSON de loading (526 KB).
      */
-    private LottieAnimationView cachedLottie(int rawResource) {
-        LottieAnimationView cached = rawResource == R.raw.browserdebug_loading ? loadingLottie : emptyLottie;
-        if (cached == null) {
-            cached = new LottieAnimationView(this);
-            cached.setAnimation(rawResource);
-            cached.setRepeatCount(-1);
-            cached.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-            cached.setBackgroundColor(Color.TRANSPARENT);
-            if (rawResource == R.raw.browserdebug_loading) loadingLottie = cached; else emptyLottie = cached;
+    private LottieAnimationView lottie(int rawResource) {
+        LottieAnimationView animation = new LottieAnimationView(this);
+        boolean isLoading = rawResource == R.raw.browserdebug_loading;
+        LottieComposition cached = isLoading ? loadingComposition : emptyComposition;
+        if (cached != null) {
+            animation.setComposition(cached);
+        } else {
+            animation.setAnimation(rawResource);
+            boolean requested = isLoading ? loadingCompositionRequested : emptyCompositionRequested;
+            if (!requested) {
+                if (isLoading) loadingCompositionRequested = true; else emptyCompositionRequested = true;
+                LottieCompositionFactory.fromRawRes(this, rawResource)
+                        .addListener(composition -> { if (isLoading) loadingComposition = composition; else emptyComposition = composition; });
+            }
         }
-        if (cached.getParent() instanceof ViewGroup) ((ViewGroup) cached.getParent()).removeView(cached);
-        return cached;
+        animation.setRepeatCount(-1);
+        animation.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        animation.setBackgroundColor(Color.TRANSPARENT);
+        animation.playAnimation();
+        return animation;
     }
 
     private void showCdpInstructions() {
@@ -446,5 +459,5 @@ public class MainActivity extends Activity {
     private Button button(String text) { Button b=new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setAllCaps(false); b.setPadding(0,0,0,0); return b; }
     private int dp(int value) { return (int)(value*getResources().getDisplayMetrics().density+0.5f); }
     @Override public void onBackPressed() { if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed(); }
-    @Override protected void onDestroy() { uiHandler.removeCallbacks(renderRunnable); renderPending = false; if (loadingLottie != null) loadingLottie.cancelAnimation(); if (emptyLottie != null) emptyLottie.cancelAnimation(); if (cdpNetworkClient != null) cdpNetworkClient.stop(); if (webView != null) webView.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { uiHandler.removeCallbacks(renderRunnable); renderPending = false; if (cdpNetworkClient != null) cdpNetworkClient.stop(); if (webView != null) webView.destroy(); super.onDestroy(); }
 }
