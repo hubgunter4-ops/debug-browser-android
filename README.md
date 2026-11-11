@@ -7,6 +7,7 @@ Android WebView browser with URL/search field, back/forward controls, and debugg
 - **DOM:** tap an element in the page, then inspect its basic selector, HTML snippet, text and computed CSS.
 - **Datos:** view localStorage/sessionStorage and clear those stores plus cookies accessible for the current URL.
 - **Rendimiento:** shows basic Navigation Timing metrics exposed by the page.
+- **VPN:** controla las apps oficiales de túnel sin incrustar una VPN en BrowserDebug. Tailscale (`com.tailscale.ipn`): detecta si está instalado, muestra si hay una IP `100.64.0.0/10` activa y conecta/desconecta con sus broadcasts documentados `CONNECT_VPN`/`DISCONNECT_VPN` a `IPNReceiver` (requiere haber iniciado sesión y aceptado el permiso VPN al menos una vez). Cloudflare Zero Trust: abre o instala Cloudflare One Agent (`com.cloudflare.cloudflareoneagent`, el cliente Zero Trust actual; el inicio de sesión Zero Trust en la app 1.1.1.1 ya no se admite) y 1.1.1.1 con WARP básico como alternativa. El manifiesto declara solo esos tres paquetes en `<queries>` (Android 11+), sin `QUERY_ALL_PACKAGES`.
 
 This is an Android Studio source project, not a built APK. A proprietary commercial-license template is included as `LICENSE-COMERCIAL.txt`; it must be completed and legally reviewed before distribution. The template is not a signed commercial agreement, and it does not provide in-app activation, subscriptions, or payment handling.
 
@@ -44,4 +45,4 @@ El protocolo CDP permanece fuera de la APK release: la app no abre puertos de re
 
 La aplicación inicia con `SplashActivity`, que reproduce `app/src/main/res/raw/browserdebug_startup.mp4` y abre BrowserDebug al terminar o al tocar la pantalla. El vídeo adjunto es de 3 segundos, 720×1280, H.264 y sin pista de audio.
 
-El inspector utiliza vistas independientes: Consola, Solicitudes, Detalle, Bloqueo, Red simulada, Caché, Cookies, Sockets, Seguridad, Exportar, Timeline, DOM, Datos, CDP y Rendimiento. Cada vista tiene su propio estado e indicadores; la correlación futura se hará solo con identificadores CDP como `requestId`, `loaderId`, `frameId` y marcas de tiempo.
+El inspector utiliza vistas independientes: Consola, Solicitudes, Detalle, Bloqueo, Red simulada, Caché, Cookies, Sockets, Seguridad, Exportar, Timeline, DOM, Datos, CDP, Rendimiento y VPN. Cada vista tiene su propio estado e indicadores; la correlación futura se hará solo con identificadores CDP como `requestId`, `loaderId`, `frameId` y marcas de tiempo.
