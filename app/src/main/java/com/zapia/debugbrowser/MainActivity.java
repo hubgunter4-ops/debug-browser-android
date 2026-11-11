@@ -195,7 +195,7 @@ public class MainActivity extends Activity {
                     lastHttpErrorSeq++;
                 }
             }
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
                 if (request != null && request.isForMainFrame() && error != null) {
                     lastNetworkError = error.getDescription() == null ? "Error de red" : error.getDescription().toString();
                     lastNetworkErrorSeq++;
