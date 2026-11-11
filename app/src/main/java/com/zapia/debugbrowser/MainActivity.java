@@ -82,6 +82,12 @@ public class MainActivity extends Activity {
     private String jsBundlesJson;
     private java.util.ArrayList<String> jsPayloadLabels = new java.util.ArrayList<>();
     private java.util.ArrayList<String> jsPayloadValues = new java.util.ArrayList<>();
+    private String jsSinkResults;
+    private boolean jsSinkAnalyzing;
+    private java.util.ArrayList<String[]> jsSinkFindings = new java.util.ArrayList<>();
+    private java.util.LinkedHashMap<String, java.util.ArrayList<String>> dnsResults = new java.util.LinkedHashMap<>();
+    private java.util.HashSet<String> dnsExpanded = new java.util.HashSet<>();
+    private boolean dnsResolving;
     private String xssPayload = "<img src=x onerror=alert('XSS')>";
     private String xssTestResult;
     private String xssAlertText;
@@ -178,7 +184,7 @@ public class MainActivity extends Activity {
         addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "DETAIL", "Detalle"); addTool(tools, "BLOCK", "Bloqueo");
         addTool(tools, "THROTTLE", "Red simulada"); addTool(tools, "CACHE", "Caché"); addTool(tools, "COOKIES", "Cookies"); addTool(tools, "SOCKETS", "Sockets");
         addTool(tools, "SECURITY", "Seguridad"); addTool(tools, "EXPORT", "Exportar"); addTool(tools, "TIMELINE", "Timeline"); addTool(tools, "DOM", "DOM");
-        addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP"); addTool(tools, "PERF", "Rendimiento"); addTool(tools, "VPN", "VPN"); addTool(tools, "JS", "JS y bundles");
+        addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP"); addTool(tools, "PERF", "Rendimiento"); addTool(tools, "VPN", "VPN"); addTool(tools, "JS", "JS y bundles"); addTool(tools, "DNS", "DNS");
         HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(false); toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
 
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
@@ -211,6 +217,12 @@ public class MainActivity extends Activity {
         jsBundlesJson = null;
         jsPayloadLabels.clear();
         jsPayloadValues.clear();
+        jsSinkResults = null;
+        jsSinkAnalyzing = false;
+        jsSinkFindings.clear();
+        dnsResults.clear();
+        dnsExpanded.clear();
+        dnsResolving = false;
         xssTestResult = null;
         xssTestActive = false;
         webView.loadUrl(url); status.setText("Cargando…");
@@ -246,6 +258,8 @@ public class MainActivity extends Activity {
             showVpnPanel();
         } else if (activePanel.equals("JS")) {
             showJsPanel();
+        } else if (activePanel.equals("DNS")) {
+            showDnsPanel();
         } else if (activePanel.equals("RED")) {
             showToolView("Solicitudes", BuildConfig.DEBUG ? "CAPTURANDO" : "LIMITADO", "Vista independiente de Network CDP: requestId, método, URL, status, tipo y timing.", "0 solicitudes", "0 errores", "0 B");
             renderCdpNetworkRecords();
@@ -478,13 +492,18 @@ public class MainActivity extends Activity {
         else addPanelText("Aún no se han analizado los bundles de esta página.", Color.LTGRAY);
 
         addPanelText("Payloads desde bundles", Color.WHITE);
-        addPanelText("Genera payloads XSS a partir de las librerías detectadas en los bundles escaneados (por nombre en la URL) más payloads genéricos basados en eventos. Toca uno para probarlo directamente.", Color.LTGRAY);
+        addPanelText("Genera payloads XSS a partir de las librerías detectadas en los bundles escaneados (por nombre en la URL), de los sumideros encontrados en su contenido y de payloads genéricos basados en eventos. Toca uno para probarlo directamente.", Color.LTGRAY);
         addPanelButton("Generar payloads desde bundles", v -> generatePayloadsFromBundles());
         for (int i = 0; i < jsPayloadLabels.size(); i++) {
             final String value = jsPayloadValues.get(i);
             addPanelButton((i + 1) + " · " + jsPayloadLabels.get(i), v -> { xssPayload = value; testXssPayload(); });
         }
         if (jsBundlesJson != null && jsPayloadValues.isEmpty()) addPanelText("Aún no se han generado payloads para estos bundles.", Color.LTGRAY);
+
+        addPanelText("Sumideros en el contenido", Color.WHITE);
+        addPanelText("Descarga el código de los bundles (máx. 5, hasta 200 KB cada uno) y busca sumideros peligrosos: innerHTML, document.write, eval, Function, insertAdjacentHTML, .html() y más. Los sumideros encontrados generan payloads en la lista de arriba.", Color.LTGRAY);
+        addPanelButton(jsSinkAnalyzing ? "Analizando sumideros…" : "Analizar sumideros en bundles", v -> analyzeBundleSinks());
+        if (jsSinkResults != null) addPanelText(jsSinkResults, Color.rgb(215, 220, 230));
 
         addPanelText("Probar payload XSS", Color.WHITE);
         addPanelText("Inyecta el payload en un contenedor de prueba de la página actual y detecta si ejecuta JavaScript (alert/confirm/prompt). Solo actúa en la página que tú cargaste.", Color.LTGRAY);
@@ -589,21 +608,28 @@ public class MainActivity extends Activity {
     // abusan de cada una, más payloads genéricos basados en eventos (los
     // que sí se ejecutan al inyectarse con innerHTML). Máx. 8, sin
     // duplicados; cada botón carga el payload y lo prueba directamente.
-    private void generatePayloadsFromBundles() {
-        if (jsBundlesJson == null) { Toast.makeText(this, "Primero analiza los bundles JS", Toast.LENGTH_SHORT).show(); return; }
-        jsPayloadLabels.clear();
-        jsPayloadValues.clear();
+    private java.util.ArrayList<String> bundleUrls() {
         java.util.ArrayList<String> urls = new java.util.ArrayList<>();
+        if (jsBundlesJson == null) return urls;
         try {
             org.json.JSONObject data = new org.json.JSONObject(jsBundlesJson);
             org.json.JSONArray items = data.optJSONArray("items");
             if (items != null) {
                 for (int i = 0; i < items.length(); i++) {
                     org.json.JSONObject item = items.optJSONObject(i);
-                    if (item != null) urls.add(item.optString("url", "").toLowerCase(java.util.Locale.ROOT));
+                    if (item != null) urls.add(item.optString("url", ""));
                 }
             }
         } catch (Exception ignored) { }
+        return urls;
+    }
+
+    private void generatePayloadsFromBundles() {
+        if (jsBundlesJson == null) { Toast.makeText(this, "Primero analiza los bundles JS", Toast.LENGTH_SHORT).show(); return; }
+        jsPayloadLabels.clear();
+        jsPayloadValues.clear();
+        java.util.ArrayList<String> urls = bundleUrls();
+        for (String[] finding : jsSinkFindings) addPayload(finding[1], finding[2]);
         addPayloadIfLibrary(urls, "jquery", "jQuery: usa el global $", "<img src=x onerror=\"jQuery('body').append('<svg onload=alert(document.domain)>')\">");
         addPayloadIfLibrary(urls, "angular", "AngularJS: escape con constructor", "{{constructor.constructor('alert(document.domain)')()}}");
         addPayloadIfLibrary(urls, "vue", "Vue: interpolación con constructor", "{{constructor.constructor('alert(document.domain)')()}}");
@@ -626,7 +652,174 @@ public class MainActivity extends Activity {
     }
 
     private void addPayloadIfLibrary(java.util.ArrayList<String> urls, String needle, String label, String value) {
-        for (String url : urls) if (url.contains(needle)) { addPayload(label, value); return; }
+        for (String url : urls) if (url.toLowerCase(java.util.Locale.ROOT).contains(needle)) { addPayload(label, value); return; }
+    }
+
+    // Sumideros peligrosos en el contenido de los bundles: {nombre, texto
+    // a buscar, prefijo de la etiqueta del payload, payload}. El conteo es
+    // por aparición del texto y puede incluir falsos positivos (por
+    // ejemplo, eval( dentro de un nombre más largo); el resultado lo dice
+    // tal cual y el payload decide si hay ejecución real.
+    private static final String[][] JS_SINKS = {
+        {"innerHTML", "innerHTML", "Sumidero innerHTML en ", "<img src=x onerror=alert(document.domain)>"},
+        {"outerHTML", "outerHTML", "Sumidero outerHTML en ", "<img src=x onerror=alert(document.domain)>"},
+        {"document.write", "document.write", "Sumidero document.write en ", "<script>alert(document.domain)</script>"},
+        {"document.writeln", "document.writeln", "Sumidero document.writeln en ", "<script>alert(document.domain)</script>"},
+        {"eval(", "eval(", "Sumidero eval() en ", "javascript:alert(document.domain)"},
+        {"Function(", "Function(", "Sumidero Function() en ", "javascript:alert(document.domain)"},
+        {"insertAdjacentHTML", "insertAdjacentHTML", "Sumidero insertAdjacentHTML en ", "<img src=x onerror=alert(document.domain)>"},
+        {".html(", ".html(", "Sumidero jQuery .html() en ", "<img src=x onerror=\"jQuery('body').append('<svg onload=alert(document.domain)>')\">"},
+        {"dangerouslySetInnerHTML", "dangerouslySetInnerHTML", "Sumidero dangerouslySetInnerHTML en ", "<img src=x onerror=alert(document.domain)>"},
+        {"v-html", "v-html", "Sumidero Vue v-html en ", "<img src=x onerror=alert(document.domain)>"},
+    };
+
+    private void analyzeBundleSinks() {
+        if (jsBundlesJson == null) { Toast.makeText(this, "Primero analiza los bundles JS", Toast.LENGTH_SHORT).show(); return; }
+        if (jsSinkAnalyzing) return;
+        final java.util.ArrayList<String> urls = bundleUrls();
+        if (urls.isEmpty()) { Toast.makeText(this, "No hay bundles para analizar", Toast.LENGTH_SHORT).show(); return; }
+        jsSinkAnalyzing = true;
+        jsSinkResults = "Analizando sumideros en " + Math.min(urls.size(), 5) + " bundles…";
+        renderNow();
+        new Thread(() -> {
+            StringBuilder out = new StringBuilder();
+            java.util.ArrayList<String[]> found = new java.util.ArrayList<>();
+            int limit = Math.min(urls.size(), 5);
+            for (int i = 0; i < limit; i++) {
+                String url = urls.get(i);
+                String shortName = bundleShortName(url);
+                String src = fetchBundleText(url);
+                if (src == null) { out.append("• ").append(shortName).append(": no se pudo descargar\n"); continue; }
+                java.util.ArrayList<String> hits = new java.util.ArrayList<>();
+                for (String[] sink : JS_SINKS) {
+                    int n = countOccurrences(src, sink[1]);
+                    if (n > 0) {
+                        hits.add(sink[0] + " ×" + n);
+                        found.add(new String[]{shortName, sink[2] + shortName, sink[3]});
+                    }
+                }
+                if (hits.isEmpty()) out.append("• ").append(shortName).append(": sin sumideros detectados\n");
+                else out.append("• ").append(shortName).append(": ").append(android.text.TextUtils.join(", ", hits)).append("\n");
+            }
+            final String results = out.toString();
+            final java.util.ArrayList<String[]> findings = found;
+            runOnUiThread(() -> {
+                jsSinkAnalyzing = false;
+                jsSinkResults = results;
+                jsSinkFindings = findings;
+                generatePayloadsFromBundles();
+            });
+        }).start();
+    }
+
+    private String fetchBundleText(String url) {
+        java.net.HttpURLConnection conn = null;
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", "BrowserDebug/1.6");
+            conn.setInstanceFollowRedirects(true);
+            if (conn.getResponseCode() != java.net.HttpURLConnection.HTTP_OK) return null;
+            java.io.InputStream in = conn.getInputStream();
+            byte[] buf = new byte[8192];
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            int read;
+            int total = 0;
+            while ((read = in.read(buf)) != -1) {
+                total += read;
+                if (total > 200 * 1024) break;
+                out.write(buf, 0, read);
+            }
+            in.close();
+            return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private int countOccurrences(String text, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = text.indexOf(needle, idx)) >= 0) { count++; idx += needle.length(); }
+        return count;
+    }
+
+    private String bundleShortName(String url) {
+        String clean = shortUrl(url);
+        int slash = clean.lastIndexOf('/');
+        return slash >= 0 ? clean.substring(slash + 1) : clean;
+    }
+
+    // DNS: pestaña desplegable con las resoluciones del dominio/host actual
+    // y de los hosts de los bundles escaneados. La resolución usa el DNS
+    // del teléfono (InetAddress) en un hilo aparte; cada host se despliega
+    // con sus IPs y se conserva entre repintados.
+    private void showDnsPanel() {
+        addPanelText("DNS · dominio y host", Color.rgb(105, 205, 255));
+        String pageHost = currentPageHost();
+        addPanelText(pageHost == null ? "Carga una página para ver su dominio." : "Dominio actual: " + pageHost, Color.LTGRAY);
+        addPanelButton(dnsResolving ? "Resolviendo DNS…" : "Resolver DNS", v -> resolveDns());
+        java.util.ArrayList<String> hosts = dnsHosts();
+        if (hosts.isEmpty()) { addPanelText("Sin hosts para resolver.", Color.LTGRAY); return; }
+        for (String host : hosts) {
+            boolean expanded = dnsExpanded.contains(host);
+            boolean isPage = host.equals(pageHost);
+            addPanelButton((expanded ? "▼ " : "▶ ") + host + (isPage ? "  •  página actual" : ""), v -> {
+                if (dnsExpanded.contains(host)) dnsExpanded.remove(host); else dnsExpanded.add(host);
+                renderNow();
+            });
+            if (expanded) {
+                java.util.ArrayList<String> ips = dnsResults.get(host);
+                if (ips == null) addPanelText("  Aún sin resolver. Toca «Resolver DNS».", Color.LTGRAY);
+                else if (ips.isEmpty()) addPanelText("  No se pudo resolver este host.", Color.rgb(255, 120, 120));
+                else for (String ip : ips) addPanelText("  • " + ip, Color.rgb(215, 220, 230));
+            }
+        }
+    }
+
+    private String currentPageHost() {
+        try {
+            String url = webView.getUrl();
+            if (url == null) return null;
+            return Uri.parse(url).getHost();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private java.util.ArrayList<String> dnsHosts() {
+        java.util.LinkedHashSet<String> hosts = new java.util.LinkedHashSet<>();
+        String pageHost = currentPageHost();
+        if (pageHost != null) hosts.add(pageHost);
+        for (String url : bundleUrls()) {
+            try {
+                String host = Uri.parse(url).getHost();
+                if (host != null) hosts.add(host);
+            } catch (Exception ignored) { }
+        }
+        return new java.util.ArrayList<>(hosts);
+    }
+
+    private void resolveDns() {
+        final java.util.ArrayList<String> hosts = dnsHosts();
+        if (hosts.isEmpty()) { Toast.makeText(this, "No hay hosts para resolver", Toast.LENGTH_SHORT).show(); return; }
+        if (dnsResolving) return;
+        dnsResolving = true;
+        renderNow();
+        new Thread(() -> {
+            for (String host : hosts) {
+                java.util.ArrayList<String> ips = new java.util.ArrayList<>();
+                try {
+                    for (java.net.InetAddress addr : java.net.InetAddress.getAllByName(host)) ips.add(addr.getHostAddress());
+                } catch (Exception ignored) { }
+                dnsResults.put(host, ips);
+                dnsExpanded.add(host);
+            }
+            runOnUiThread(() -> { dnsResolving = false; renderNow(); });
+        }).start();
     }
 
     private void analyzeJsBundles() {
@@ -645,6 +838,8 @@ public class MainActivity extends Activity {
             jsBundlesSummary = formatJsBundles(jsBundlesJson);
             jsPayloadLabels.clear();
             jsPayloadValues.clear();
+            jsSinkResults = null;
+            jsSinkFindings.clear();
             renderNow();
         });
     }
