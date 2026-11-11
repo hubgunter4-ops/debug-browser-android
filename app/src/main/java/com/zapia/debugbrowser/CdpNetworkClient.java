@@ -157,9 +157,12 @@ public final class CdpNetworkClient {
     }
 
     private void sendTextFrame(String text) throws Exception {
-        byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+        sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void sendFrame(int opcode, byte[] payload) throws Exception {
         ByteArrayOutputStream frame = new ByteArrayOutputStream();
-        frame.write(0x81);
+        frame.write(0x80 | opcode);
         if (payload.length < 126) {
             frame.write(0x80 | payload.length);
         } else if (payload.length <= 65535) {
@@ -176,20 +179,25 @@ public final class CdpNetworkClient {
     }
 
     private String readTextFrame(InputStream in) throws Exception {
-        int first = in.read(); if (first < 0) return null;
-        int second = in.read(); if (second < 0) return null;
-        int opcode = first & 0x0f;
-        long length = second & 0x7f;
-        if (length == 126) length = readUnsignedShort(in);
-        else if (length == 127) length = readLong(in);
-        boolean masked = (second & 0x80) != 0;
-        byte[] mask = masked ? readFully(in, 4) : null;
-        if (length > 8 * 1024 * 1024) throw new IllegalStateException("Frame CDP demasiado grande");
-        byte[] payload = readFully(in, (int) length);
-        if (masked) for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
-        if (opcode == 0x8) return null;
-        if (opcode == 0x9) return null; // Ping: next iteration will reconnect if needed.
-        return new String(payload, StandardCharsets.UTF_8);
+        while (true) {
+            int first = in.read(); if (first < 0) return null;
+            int second = in.read(); if (second < 0) return null;
+            int opcode = first & 0x0f;
+            long length = second & 0x7f;
+            if (length == 126) length = readUnsignedShort(in);
+            else if (length == 127) length = readLong(in);
+            boolean masked = (second & 0x80) != 0;
+            byte[] mask = masked ? readFully(in, 4) : null;
+            if (length > 8 * 1024 * 1024) throw new IllegalStateException("Frame CDP demasiado grande");
+            byte[] payload = readFully(in, (int) length);
+            if (masked) for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+            if (opcode == 0x8) return null;
+            // Antes un ping devolvía null y cerraba toda la conexión CDP, con lo
+            // que el inspector dejaba de recibir eventos hasta reiniciar la app.
+            // Ahora se responde pong y se sigue leyendo el siguiente frame.
+            if (opcode == 0x9) { if (output != null) sendFrame(0xA, payload); continue; }
+            return new String(payload, StandardCharsets.UTF_8);
+        }
     }
 
     private String readHttpBody(InputStream in) throws Exception {
@@ -201,12 +209,15 @@ public final class CdpNetworkClient {
     }
 
     private String readUntilHeaderEnd(InputStream in) throws Exception {
+        // Antes se hacía buffer.toString() por cada byte leído (O(n²) al
+        // buscar el fin de cabecera); ahora se comprueban solo los últimos
+        // 4 bytes con una ventana deslizante.
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        int previous = 0, current;
+        int window = 0, current;
         while ((current = in.read()) >= 0) {
             buffer.write(current);
-            if (previous == '\r' && current == '\n' && buffer.toString(StandardCharsets.US_ASCII.name()).endsWith("\r\n\r\n")) break;
-            previous = current;
+            window = (window << 8) | (current & 0xff);
+            if (buffer.size() >= 4 && window == 0x0d0a0d0a) break;
         }
         return buffer.toString(StandardCharsets.US_ASCII.name());
     }

@@ -7,10 +7,13 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.ConsoleMessage;
@@ -44,8 +47,36 @@ public class MainActivity extends Activity {
     private final List<String> networkRecords = new ArrayList<>();
     private final List<String> cdpNetworkRecords = new ArrayList<>();
     private static final int MAX_RECORDS = 400;
+    // Rendimiento del panel: antes cada evento de red/consola reconstruía el
+    // panel completo en el hilo principal (hasta 400 TextView + re-parsear el
+    // Lottie de 526 KB en cada repintado), lo que congelaba la app al cargar
+    // páginas con muchos recursos. Ahora los repintados se agrupan, se limita
+    // el número de filas dibujadas y el Lottie se parsea una sola vez.
+    private static final int MAX_RENDERED_ROWS = 100;
+    private static final long RENDER_DEBOUNCE_MS = 120;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable renderRunnable = new Runnable() {
+        @Override public void run() { renderPending = false; renderPanel(); }
+    };
+    private boolean renderPending;
+    private LottieAnimationView loadingLottie;
+    private LottieAnimationView emptyLottie;
     private float lastTouchX, lastTouchY;
     private CdpNetworkClient cdpNetworkClient;
+
+    /** Repintado agrupado para fuentes de alta frecuencia (red, consola, CDP). */
+    private void requestRender() {
+        if (renderPending) return;
+        renderPending = true;
+        uiHandler.postDelayed(renderRunnable, RENDER_DEBOUNCE_MS);
+    }
+
+    /** Repintado inmediato para acciones directas del usuario. */
+    private void renderNow() {
+        uiHandler.removeCallbacks(renderRunnable);
+        renderPending = false;
+        renderPanel();
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -119,18 +150,18 @@ public class MainActivity extends Activity {
         status = new TextView(this); status.setText("Listo"); status.setTextColor(Color.LTGRAY); status.setTextSize(11); status.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         header.addView(title, new LinearLayout.LayoutParams(0, dp(32), 1)); header.addView(status, new LinearLayout.LayoutParams(dp(100), dp(32))); panel.addView(header);
         filterInput = new EditText(this); filterInput.setSingleLine(true); filterInput.setTextColor(Color.WHITE); filterInput.setHintTextColor(Color.LTGRAY); filterInput.setHint("Filtrar registros"); filterInput.setTextSize(12); filterInput.setPadding(dp(8), 0, dp(8), 0); filterInput.setBackgroundColor(Color.rgb(43,48,58));
-        filterInput.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence s,int st,int c,int a){} public void onTextChanged(CharSequence s,int st,int before,int count){ renderPanel(); } public void afterTextChanged(android.text.Editable e){} });
+        filterInput.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence s,int st,int c,int a){} public void onTextChanged(CharSequence s,int st,int before,int count){ requestRender(); } public void afterTextChanged(android.text.Editable e){} });
         panel.addView(filterInput, new LinearLayout.LayoutParams(-1, dp(36)));
         ScrollView scroll = new ScrollView(this); panelContent = new LinearLayout(this); panelContent.setOrientation(LinearLayout.VERTICAL); panelContent.setPadding(dp(8), dp(3), dp(8), dp(8)); scroll.addView(panelContent); panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(150)));
         LinearLayout actions = new LinearLayout(this); actions.setGravity(Gravity.RIGHT);
         Button clear = button("Borrar"); clear.setTextSize(11); clear.setOnClickListener(v -> clearRecords());
         Button export = button("Exportar"); export.setTextSize(11); export.setOnClickListener(v -> exportRecords());
         actions.addView(clear, new LinearLayout.LayoutParams(dp(72), dp(34))); actions.addView(export, new LinearLayout.LayoutParams(dp(80), dp(34))); panel.addView(actions);
-        root.addView(panel); setContentView(root); renderPanel();
+        root.addView(panel); setContentView(root); renderNow();
     }
 
     private void addTool(LinearLayout row, String key, String label) {
-        Button b = button(label); b.setTextSize(10); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); renderPanel(); });
+        Button b = button(label); b.setTextSize(10); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); renderNow(); });
         row.addView(b, new LinearLayout.LayoutParams(dp(92), dp(38)));
     }
 
@@ -144,16 +175,19 @@ public class MainActivity extends Activity {
 
     private void addConsole(String level, String message, String source) {
         String entry = String.format(Locale.US, "[%s] %s\n%s", level, message, source);
-        runOnUiThread(() -> { appendLimited(consoleRecords, entry); if (activePanel.equals("CONSOLA")) renderPanel(); });
+        runOnUiThread(() -> { appendLimited(consoleRecords, entry); if (activePanel.equals("CONSOLA")) requestRender(); });
     }
     private void addNetwork(String entry) {
         synchronized (networkRecords) { appendLimited(networkRecords, entry); }
-        runOnUiThread(() -> { if (activePanel.equals("RED")) renderPanel(); });
+        runOnUiThread(() -> { if (activePanel.equals("RED")) requestRender(); });
     }
     private void appendLimited(List<String> records, String entry) { synchronized (records) { if (records.size() >= MAX_RECORDS) records.remove(0); records.add(entry); } }
 
     private void renderPanel() {
-        if (panelContent == null) return; panelContent.removeAllViews();
+        if (panelContent == null) return;
+        if (loadingLottie != null) loadingLottie.pauseAnimation();
+        if (emptyLottie != null) emptyLottie.pauseAnimation();
+        panelContent.removeAllViews();
         if (activePanel.equals("DOM")) {
             addPanelText("Inspector DOM/CSS: toca un elemento de la página para examinarlo.", Color.LTGRAY);
             Button inspect = button("Inspeccionar elemento tocado"); inspect.setOnClickListener(v -> inspectTouchedElement()); panelContent.addView(inspect);
@@ -193,20 +227,28 @@ public class MainActivity extends Activity {
         } else {
             List<String> records = activePanel.equals("RED") ? networkRecords : consoleRecords;
             String query = filterInput.getText().toString().toLowerCase(Locale.ROOT);
+            boolean hasQuery = !query.isEmpty();
+            int shown = 0;
+            boolean truncated = false;
             synchronized (records) {
                 for (int i = records.size()-1; i >= 0; i--) {
-                    String entry = records.get(i); if (!entry.toLowerCase(Locale.ROOT).contains(query)) continue;
+                    if (shown >= MAX_RENDERED_ROWS) { truncated = true; break; }
+                    String entry = records.get(i);
+                    // Sin filtro no se paga el toLowerCase() de cada registro.
+                    if (hasQuery && !entry.toLowerCase(Locale.ROOT).contains(query)) continue;
                     int color = entry.contains("ERROR") ? Color.rgb(255,120,120) : entry.contains("WARNING") || entry.contains("WARN") ? Color.rgb(255,205,100) : Color.rgb(215,220,230);
                     addPanelText(entry, color);
+                    shown++;
                 }
             }
+            if (truncated) addPanelText("Mostrando los " + MAX_RENDERED_ROWS + " registros más recientes. Usa el filtro o Borrar para reducir la lista.", Color.LTGRAY);
         }
     }
     private void addPanelText(String text, int color) { TextView row = new TextView(this); row.setText(text); row.setTextSize(11); row.setTextColor(color); row.setPadding(dp(4), dp(5), dp(4), dp(5)); panelContent.addView(row); }
 
     private void addCdpNetwork(String record) {
         synchronized (cdpNetworkRecords) { appendLimited(cdpNetworkRecords, record); }
-        runOnUiThread(() -> { if (activePanel.equals("RED")) renderPanel(); });
+        runOnUiThread(() -> { if (activePanel.equals("RED")) requestRender(); });
     }
 
     private void renderCdpNetworkRecords() {
@@ -216,7 +258,12 @@ public class MainActivity extends Activity {
                 return;
             }
             addPanelText("Eventos CDP Network · " + cdpNetworkRecords.size(), Color.rgb(105, 205, 255));
-            for (int i = cdpNetworkRecords.size() - 1; i >= 0; i--) addPanelText(cdpNetworkRecords.get(i), Color.rgb(215, 220, 230));
+            int shown = 0;
+            for (int i = cdpNetworkRecords.size() - 1; i >= 0 && shown < MAX_RENDERED_ROWS; i--) {
+                addPanelText(cdpNetworkRecords.get(i), Color.rgb(215, 220, 230));
+                shown++;
+            }
+            if (cdpNetworkRecords.size() > MAX_RENDERED_ROWS) addPanelText("Mostrando los " + MAX_RENDERED_ROWS + " eventos más recientes.", Color.LTGRAY);
         }
     }
 
@@ -224,21 +271,34 @@ public class MainActivity extends Activity {
         addPanelText(title + "   •   " + state, Color.rgb(105, 205, 255));
         addPanelText(description, Color.LTGRAY);
         if (state.equals("CAPTURANDO") || state.equals("PENDIENTE CDP") || state.equals("NORMAL")) {
-            panelContent.addView(lottie(R.raw.browserdebug_loading), new LinearLayout.LayoutParams(-1, dp(68)));
+            LottieAnimationView animation = cachedLottie(R.raw.browserdebug_loading);
+            panelContent.addView(animation, new LinearLayout.LayoutParams(-1, dp(68)));
+            animation.playAnimation();
         } else if (state.equals("SIN DATOS") || state.equals("SIN CONEXIONES") || state.equals("SELECCIONA")) {
-            panelContent.addView(lottie(R.raw.browserdebug_empty_state), new LinearLayout.LayoutParams(-1, dp(82)));
+            LottieAnimationView animation = cachedLottie(R.raw.browserdebug_empty_state);
+            panelContent.addView(animation, new LinearLayout.LayoutParams(-1, dp(82)));
+            animation.playAnimation();
         }
         addPanelText("────────────────────────\n" + metricOne + "\n" + metricTwo + "\n" + metricThree, Color.rgb(215, 220, 230));
     }
 
-    private LottieAnimationView lottie(int rawResource) {
-        LottieAnimationView animation = new LottieAnimationView(this);
-        animation.setAnimation(rawResource);
-        animation.setRepeatCount(-1);
-        animation.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        animation.setBackgroundColor(Color.TRANSPARENT);
-        animation.playAnimation();
-        return animation;
+    /**
+     * Reutiliza una única vista por animación: setAnimation() parsea el JSON
+     * en el hilo principal (el de loading pesa 526 KB), así que hacerlo en
+     * cada repintado del panel era el mayor causante del congelamiento.
+     */
+    private LottieAnimationView cachedLottie(int rawResource) {
+        LottieAnimationView cached = rawResource == R.raw.browserdebug_loading ? loadingLottie : emptyLottie;
+        if (cached == null) {
+            cached = new LottieAnimationView(this);
+            cached.setAnimation(rawResource);
+            cached.setRepeatCount(-1);
+            cached.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            cached.setBackgroundColor(Color.TRANSPARENT);
+            if (rawResource == R.raw.browserdebug_loading) loadingLottie = cached; else emptyLottie = cached;
+        }
+        if (cached.getParent() instanceof ViewGroup) ((ViewGroup) cached.getParent()).removeView(cached);
+        return cached;
     }
 
     private void showCdpInstructions() {
@@ -287,7 +347,7 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> new android.app.AlertDialog.Builder(this).setTitle(title).setMessage(value).setPositiveButton("Copiar", (d,w) -> { ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(ClipData.newPlainText(title,value)); Toast.makeText(this,"Copiado",Toast.LENGTH_SHORT).show(); }).setNegativeButton("Cerrar",null).show());
     }
     private void clearRecords() {
-        if (activePanel.equals("RED")) networkRecords.clear(); else consoleRecords.clear(); renderPanel();
+        if (activePanel.equals("RED")) networkRecords.clear(); else consoleRecords.clear(); renderNow();
     }
     private void exportRecords() {
         List<String> records = activePanel.equals("RED") ? networkRecords : consoleRecords;
@@ -298,5 +358,5 @@ public class MainActivity extends Activity {
     private Button button(String text) { Button b=new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setAllCaps(false); b.setPadding(0,0,0,0); return b; }
     private int dp(int value) { return (int)(value*getResources().getDisplayMetrics().density+0.5f); }
     @Override public void onBackPressed() { if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed(); }
-    @Override protected void onDestroy() { if (cdpNetworkClient != null) cdpNetworkClient.stop(); if (webView != null) webView.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { uiHandler.removeCallbacks(renderRunnable); renderPending = false; if (loadingLottie != null) loadingLottie.cancelAnimation(); if (emptyLottie != null) emptyLottie.cancelAnimation(); if (cdpNetworkClient != null) cdpNetworkClient.stop(); if (webView != null) webView.destroy(); super.onDestroy(); }
 }
