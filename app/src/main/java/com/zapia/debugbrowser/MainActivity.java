@@ -75,6 +75,8 @@ public class MainActivity extends Activity {
     private boolean emptyCompositionRequested;
     private float lastTouchX, lastTouchY;
     private CdpNetworkClient cdpNetworkClient;
+    private String jsExpression = "";
+    private String jsBundlesSummary;
 
     /** Repintado agrupado para fuentes de alta frecuencia (red, consola, CDP). */
     private void requestRender() {
@@ -153,7 +155,7 @@ public class MainActivity extends Activity {
         addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "DETAIL", "Detalle"); addTool(tools, "BLOCK", "Bloqueo");
         addTool(tools, "THROTTLE", "Red simulada"); addTool(tools, "CACHE", "Caché"); addTool(tools, "COOKIES", "Cookies"); addTool(tools, "SOCKETS", "Sockets");
         addTool(tools, "SECURITY", "Seguridad"); addTool(tools, "EXPORT", "Exportar"); addTool(tools, "TIMELINE", "Timeline"); addTool(tools, "DOM", "DOM");
-        addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP"); addTool(tools, "PERF", "Rendimiento"); addTool(tools, "VPN", "VPN");
+        addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP"); addTool(tools, "PERF", "Rendimiento"); addTool(tools, "VPN", "VPN"); addTool(tools, "JS", "JS y bundles");
         HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(false); toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
 
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
@@ -182,6 +184,7 @@ public class MainActivity extends Activity {
         if (input.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) url = input;
         else if (input.contains(".") && !input.contains(" ")) url = "https://" + input;
         else url = "https://www.google.com/search?q=" + Uri.encode(input);
+        jsBundlesSummary = null;
         webView.loadUrl(url); status.setText("Cargando…");
     }
 
@@ -213,6 +216,8 @@ public class MainActivity extends Activity {
             Button details = button("Ver métricas detalladas"); details.setOnClickListener(v -> showPerformance()); panelContent.addView(details);
         } else if (activePanel.equals("VPN")) {
             showVpnPanel();
+        } else if (activePanel.equals("JS")) {
+            showJsPanel();
         } else if (activePanel.equals("RED")) {
             showToolView("Solicitudes", BuildConfig.DEBUG ? "CAPTURANDO" : "LIMITADO", "Vista independiente de Network CDP: requestId, método, URL, status, tipo y timing.", "0 solicitudes", "0 errores", "0 B");
             renderCdpNetworkRecords();
@@ -411,6 +416,107 @@ public class MainActivity extends Activity {
             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + pkg))); }
             catch (Exception ignored) { Toast.makeText(this, "No se pudo abrir Play Store", Toast.LENGTH_SHORT).show(); }
         }
+    }
+
+    // JavaScript y bundles: evalúa expresiones JS en la página actual y
+    // analiza los bundles JS cargados (Resource Timing: URL, tamaño
+    // transferido y duración). La expresión escrita se conserva en
+    // jsExpression porque el panel se reconstruye en cada repintado.
+    private void showJsPanel() {
+        addPanelText("JavaScript y bundles", Color.rgb(105, 205, 255));
+        addPanelText("Evalúa JavaScript en la página actual y revisa los bundles JS que cargó.", Color.LTGRAY);
+
+        addPanelText("Resolver JavaScript", Color.WHITE);
+        EditText jsInput = new EditText(this);
+        jsInput.setSingleLine(false);
+        jsInput.setTextColor(Color.WHITE);
+        jsInput.setHintTextColor(Color.LTGRAY);
+        jsInput.setHint("Ej.: document.title");
+        jsInput.setTextSize(12);
+        jsInput.setPadding(dp(8), dp(6), dp(8), dp(6));
+        jsInput.setBackgroundColor(Color.rgb(43, 48, 58));
+        jsInput.setText(jsExpression);
+        jsInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { jsExpression = s.toString(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        panelContent.addView(jsInput, new LinearLayout.LayoutParams(-1, dp(72)));
+        addPanelButton("Ejecutar JS", v -> runJsExpression());
+
+        addPanelText("Bundles JavaScript", Color.WHITE);
+        addPanelButton("Analizar bundles JS", v -> analyzeJsBundles());
+        if (jsBundlesSummary != null) addPanelText(jsBundlesSummary, Color.rgb(215, 220, 230));
+        else addPanelText("Aún no se han analizado los bundles de esta página.", Color.LTGRAY);
+
+        addPanelText("Errores JS recientes", Color.WHITE);
+        int errors = 0;
+        synchronized (consoleRecords) {
+            for (int i = consoleRecords.size() - 1; i >= 0 && errors < 20; i--) {
+                String entry = consoleRecords.get(i);
+                if (!entry.contains("ERROR")) continue;
+                addPanelText(entry, Color.rgb(255, 120, 120));
+                errors++;
+            }
+        }
+        if (errors == 0) addPanelText("Sin errores JS registrados en la consola.", Color.LTGRAY);
+    }
+
+    private void runJsExpression() {
+        String expression = jsExpression.trim();
+        if (expression.isEmpty()) { Toast.makeText(this, "Escribe una expresión JavaScript", Toast.LENGTH_SHORT).show(); return; }
+        String js = "(function(){try{var r = (" + expression + ");"
+                + "return (r === undefined ? 'undefined' : (typeof r === 'object' ? JSON.stringify(r) : String(r)));"
+                + "}catch(e){return 'Error: ' + e;}})()";
+        webView.evaluateJavascript(js, value -> showResult("Resultado JS", unquote(value)));
+    }
+
+    private void analyzeJsBundles() {
+        String js = "JSON.stringify((function(){"
+                + "var list = performance.getEntriesByType('resource').filter(function(e){"
+                + "return e.initiatorType === 'script' || /\\.js(\\?|#|$)/i.test(e.name);"
+                + "}).map(function(e){"
+                + "return {url: e.name, kb: Math.round((e.transferSize || 0) / 102.4) / 10, ms: Math.round(e.duration)};"
+                + "});"
+                + "var totalKb = list.reduce(function(a, b){ return a + b.kb; }, 0);"
+                + "var slowest = list.slice().sort(function(a, b){ return b.ms - a.ms; }).slice(0, 5);"
+                + "return {count: list.length, totalKb: Math.round(totalKb * 10) / 10, slowest: slowest, items: list.slice(0, 50)};"
+                + "})())";
+        webView.evaluateJavascript(js, value -> { jsBundlesSummary = formatJsBundles(unquote(value)); renderNow(); });
+    }
+
+    private String formatJsBundles(String json) {
+        try {
+            org.json.JSONObject data = new org.json.JSONObject(json);
+            org.json.JSONArray items = data.optJSONArray("items");
+            StringBuilder out = new StringBuilder();
+            out.append("Bundles JS: ").append(data.optInt("count")).append("  •  Total: ").append(data.optDouble("totalKb")).append(" KB\n");
+            if (items == null || items.length() == 0) return out.append("La página no cargó bundles JS detectables.").toString();
+            out.append("Los más lentos:\n");
+            org.json.JSONArray slowest = data.optJSONArray("slowest");
+            if (slowest != null) {
+                for (int i = 0; i < slowest.length(); i++) {
+                    org.json.JSONObject item = slowest.optJSONObject(i);
+                    if (item != null) out.append("• ").append(item.optInt("ms")).append(" ms  ").append(shortUrl(item.optString("url"))).append("\n");
+                }
+            }
+            out.append("Todos:\n");
+            for (int i = 0; i < items.length(); i++) {
+                org.json.JSONObject item = items.optJSONObject(i);
+                if (item != null) out.append("• ").append(item.optDouble("kb")).append(" KB  ").append(item.optInt("ms")).append(" ms  ").append(shortUrl(item.optString("url"))).append("\n");
+            }
+            return out.toString();
+        } catch (Exception e) {
+            return "No se pudo analizar los bundles: " + json;
+        }
+    }
+
+    private String shortUrl(String url) {
+        if (url == null) return "(sin URL)";
+        int cut = url.indexOf('?');
+        String clean = cut >= 0 ? url.substring(0, cut) : url;
+        if (clean.length() > 80) return "…" + clean.substring(clean.length() - 79);
+        return clean;
     }
 
     private void inspectTouchedElement() {
