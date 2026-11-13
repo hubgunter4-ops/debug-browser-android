@@ -170,6 +170,28 @@ public class MainActivity extends Activity {
     private boolean terminalRunning;
     // v3.4: detección SQLi (solo detección, sin extracción).
     private boolean sqliDetectRunning;
+    // v3.5: ideas de FZZ reimplementadas en Java (NO se copia código
+    // Python): recon acotado, auto-parámetros, safe-checks no
+    // destructivos, reducción de falsos positivos por firmas base y
+    // reporte con confianza. Indicadores, nunca prueba de explotación.
+    private boolean fzzReconRunning;
+    private boolean fzzReconDone;
+    private String fzzReconProfile;
+    private String fzzReconUrl;
+    private long fzzReconMs;
+    private boolean fzzBaselineHas49;
+    private java.util.HashSet<String> fzzBaselineSignatures = new java.util.HashSet<>();
+    private java.util.ArrayList<String> fzzAutoParams = new java.util.ArrayList<>();
+    private boolean fzzAutoParamsDone;
+    private boolean fzzSafeRunning;
+    private boolean fzzSafeExecuted;
+    private int fzzSafeRequests;
+    private int fzzSafeMaxRequests = 50;
+    private java.util.ArrayList<String> fzzFindings = new java.util.ArrayList<>();
+    private String fzzSafeStatus;
+    private boolean fzzSastRunning;
+    private String fzzSastResults;
+    private java.util.ArrayList<String> fzzSastFindings = new java.util.ArrayList<>();
     private String intruderUa;
     private String scanStatus;
     private java.util.ArrayList<String> scanFindings = new java.util.ArrayList<>();
@@ -765,6 +787,18 @@ public class MainActivity extends Activity {
         addPanelButton(jsSinkAnalyzing ? "Analizando sumideros…" : "Analizar sumideros en bundles", v -> analyzeBundleSinks());
         if (jsSinkResults != null) addPanelText(jsSinkResults, Color.rgb(215, 220, 230));
 
+        // v3.5: SAST con las reglas conservadoras de FZZ sobre los
+        // bundles cargados. Solo indicadores con revisión manual.
+        addPanelText("SAST en bundles (FZZ)", Color.WHITE);
+        addPanelText("Reglas conservadoras sobre el código de los bundles: innerHTML, document.write, eval, Function y asignaciones a .src / href / location.href. Reporta regla, bundle, línea aproximada, severidad, detalle y fragmento. Un indicador no prueba explotación.", Color.LTGRAY);
+        addPanelButton(fzzSastRunning ? "Analizando SAST…" : "Analizar SAST en bundles", v -> runFzzSast());
+        if (fzzSastResults != null) addPanelText(fzzSastResults, Color.rgb(215, 220, 230));
+        if (!fzzSastFindings.isEmpty()) {
+            StringBuilder sastOut = new StringBuilder("Indicadores SAST:\n");
+            for (String f : fzzSastFindings) sastOut.append("• ").append(f).append("\n");
+            addPanelText(sastOut.toString(), Color.rgb(215, 220, 230));
+        }
+
         addPanelText("Probar payload XSS", Color.WHITE);
         addPanelText("Inyecta el payload en un contenedor de prueba de la página actual y detecta si ejecuta JavaScript (alert/confirm/prompt). Solo actúa en la página que tú cargaste.", Color.LTGRAY);
         EditText xssInput = new EditText(this);
@@ -1113,6 +1147,9 @@ public class MainActivity extends Activity {
         addPanelText("Escaneo automático, cobertura, canarios, autollenado, caracteres críticos, WAF, CSP y cookies. Toca cada sección para desplegarla.", Color.LTGRAY);
         owaspSection("SCAN", "Escaneo automático");
         if (owaspExpanded.contains("SCAN")) showScanSection();
+        // v3.5: ideas de FZZ (recon, auto-parámetros, safe-check).
+        owaspSection("FZZ", "FZZ · recon y comprobación segura");
+        if (owaspExpanded.contains("FZZ")) showFzzSection();
         owaspSection("COV", "Cobertura de entradas, sumideros y contextos");
         if (owaspExpanded.contains("COV")) showCoverageSection();
         owaspSection("CAN", "Canario · puntos de reflejo");
@@ -2296,6 +2333,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    // v3.5: sección FZZ en OWASP. Recon, auto-parámetros y
+    // comprobación segura, en ese orden, como en FZZ.
+    private void showFzzSection() {
+        addPanelText("Recon, auto-parámetros y comprobación segura con las ideas de FZZ: una sola GET de reconocimiento, parámetros descubiertos sin adivinar, cargas no destructivas y reporte con confianza. Todo son indicadores que requieren revisión manual, nunca prueba de explotación. Solo en objetivos autorizados.", Color.LTGRAY);
+        addPanelButton(fzzReconRunning ? "Recon en curso…" : "1 · Recon del objetivo", v -> runFzzRecon());
+        if (fzzReconProfile != null) addPanelText(fzzReconProfile, Color.rgb(215, 220, 230));
+        addPanelButton("2 · Descubrir auto-parámetros", v -> runFzzAutoParams());
+        if (fzzAutoParamsDone) addPanelText(fzzAutoParams.isEmpty() ? "Sin candidatos: la ejecución se detiene, no se adivinan nombres." : "Candidatos (" + fzzAutoParams.size() + "): " + android.text.TextUtils.join(", ", fzzAutoParams), Color.rgb(215, 220, 230));
+        addPanelButton(fzzSafeRunning ? "Detener comprobación segura" : "3 · Comprobación segura (safe-check)", v -> { if (fzzSafeRunning) fzzSafeRunning = false; else runFzzSafeCheck(); });
+        if (fzzSafeStatus != null) addPanelText(fzzSafeStatus, Color.WHITE);
+        if (!fzzFindings.isEmpty()) {
+            StringBuilder out = new StringBuilder("Indicadores FZZ:\n");
+            for (String f : fzzFindings) out.append("• ").append(f).append("\n");
+            addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        }
+        addPanelButton("Ver en Terminal", v -> { activePanel = "TERMINAL"; renderNow(); });
+    }
+
     private void startScan() {
         if (scanRunning) return;
         if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
@@ -2364,6 +2419,21 @@ public class MainActivity extends Activity {
         scanFindingDirect.clear();
         scanWafNote = null;
         scanCspValue = null;
+        // v3.5: un escaneo nuevo también reinicia el estado FZZ.
+        fzzReconDone = false;
+        fzzReconProfile = null;
+        fzzReconUrl = null;
+        fzzBaselineHas49 = false;
+        fzzBaselineSignatures.clear();
+        fzzAutoParams.clear();
+        fzzAutoParamsDone = false;
+        fzzFindingKeys.clear();
+        fzzSafeExecuted = false;
+        fzzSafeRequests = 0;
+        fzzFindings.clear();
+        fzzSafeStatus = null;
+        fzzSastFindings.clear();
+        fzzSastResults = null;
     }
 
     // URL normalizada para la clave de deduplicación: sin query (ahí
@@ -3162,6 +3232,8 @@ public class MainActivity extends Activity {
             addPanelText("CSP\n" + (cspResults != null ? cspResults : "Valor: " + (scanCspValue == null ? "ausente" : scanCspValue)), Color.rgb(215, 220, 230));
         }
         if (scanWafNote != null) addPanelText("Cobertura / WAF\n• " + scanWafNote + " (cobertura del escaneo, no un hallazgo)", Color.rgb(215, 220, 230));
+        // v3.5 (FZZ): resumen de la comprobación segura en el panel.
+        if (fzzReconDone || fzzSafeExecuted) addPanelText("FZZ · comprobación segura\n• Recon: " + (fzzReconProfile == null ? "pendiente" : fzzReconProfile) + "\n• Solicitudes: " + fzzSafeRequests + " · indicadores: " + fzzFindings.size() + " (alta " + fzzConfidenceCount("alta") + " · media " + fzzConfidenceCount("media") + " · baja " + fzzConfidenceCount("baja") + ")", Color.rgb(215, 220, 230));
         addPanelButton("Copiar reporte", v -> {
             String text = buildReportText();
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -3208,6 +3280,25 @@ public class MainActivity extends Activity {
         if (scanWafNote != null) {
             out.append("Cobertura / sin bloqueo detectado:\n");
             out.append("- WAF: ").append(scanWafNote).append("\n\n");
+        }
+        // v3.5 (FZZ): sección con formato de FZZ. Se genera también
+        // sin hallazgos, como evidencia de que la comprobación se
+        // ejecutó (fecha, modo, perfil de recon, firmas base,
+        // parámetros candidatos, solicitudes y conteo por confianza).
+        if (fzzReconDone || fzzSafeExecuted || !fzzSastFindings.isEmpty()) {
+            out.append("FZZ · comprobación segura:\n");
+            out.append("Modo: recon + auto-parámetros + safe-checks (cargas no destructivas, solo indicadores)\n");
+            if (fzzReconProfile != null) out.append(fzzReconProfile).append("\n");
+            out.append("Firmas base: ").append(fzzBaselineSignatures.isEmpty() ? "ninguna" : android.text.TextUtils.join(", ", fzzBaselineSignatures)).append("\n");
+            out.append("Parámetros candidatos: ").append(fzzAutoParamsDone ? (fzzAutoParams.isEmpty() ? "ninguno" : android.text.TextUtils.join(", ", fzzAutoParams)) : "no descubiertos").append("\n");
+            out.append("Solicitudes: ").append(fzzSafeRequests).append(" (máx. ").append(fzzSafeMaxRequests).append(") · confianza alta ").append(fzzConfidenceCount("alta")).append(" · media ").append(fzzConfidenceCount("media")).append(" · baja ").append(fzzConfidenceCount("baja")).append("\n");
+            if (fzzFindings.isEmpty() && fzzSafeExecuted) out.append("Sin indicadores: la comprobación se ejecutó sin hallazgos.\n");
+            else for (String f : fzzFindings) out.append("- ").append(f).append("\n");
+            if (!fzzSastFindings.isEmpty()) {
+                out.append("SAST (bundles, solo indicadores):\n");
+                for (String f : fzzSastFindings) out.append("- ").append(f).append("\n");
+            }
+            out.append("\n");
         }
         if (!intruderFindings.isEmpty()) {
             out.append("Del Intruso:\n");
@@ -3756,6 +3847,8 @@ public class MainActivity extends Activity {
         addPanelText("Cada envío de la app deja aquí su línea: tecnologías, cabeceras, WAF, Intruso (fuzzing), sondeos del escaneo y pruebas de parámetros. «Ejecutar secuencia» los corre todos seguidos sobre la página actual.", Color.LTGRAY);
         addPanelButton(terminalRunning ? "Ejecutando secuencia…" : "▶ Ejecutar secuencia", v -> runTerminalSequence());
         addPanelButton(sqliDetectRunning ? "Detener SQLi" : "SQLi: solo detección", v -> { if (sqliDetectRunning) sqliDetectRunning = false; else runSqliDetection(); });
+        // v3.5: comprobación segura de FZZ también desde la Terminal.
+        addPanelButton(fzzSafeRunning ? "Detener FZZ" : "FZZ: comprobación segura", v -> { if (fzzSafeRunning) fzzSafeRunning = false; else runFzzSafeCheck(); });
         addPanelButton("Limpiar terminal", v -> { synchronized (terminalLines) { terminalLines.clear(); terminalColors.clear(); } if (terminalView != null) terminalView.setText(""); renderNow(); });
         terminalView = new android.widget.TextView(this);
         terminalView.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -4047,6 +4140,335 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 termPrint("$ sqli terminado", Color.rgb(105, 205, 150));
                 if (activePanel.equals("TERMINAL") || activePanel.equals("OWASP")) renderNow();
+            });
+        }).start();
+    }
+
+    // v3.5: ideas de FZZ reimplementadas en Java. NO se copia código
+    // Python de FZZ: solo recon acotado, auto-parámetros, safe-checks
+    // no destructivos, firmas base contra falsos positivos, reporte
+    // con confianza y SAST conservador sobre bundles. Todo son
+    // indicadores que requieren revisión manual; nunca prueba de
+    // explotación. Solo en objetivos autorizados.
+    private java.util.HashSet<String> fzzFindingKeys = new java.util.HashSet<>();
+    private static final String[] FZZ_SENSITIVE_MARKERS = {"you have an error in your sql syntax", "warning: mysql", "mysql_fetch", "ora-", "postgresql", "sqlite3", "stack trace", "uncaught exception"};
+    private static final String[][] FZZ_SAST_RULES = {
+        {"innerHTML", "innerHTML", "media", "Asignación a innerHTML: si los datos vienen de la entrada sin sanear, puede ser XSS"},
+        {"document.write", "document.write", "media", "document.write: escritura directa en el documento"},
+        {"eval", "eval(", "media", "eval(): ejecución de cadenas como código"},
+        {"Function", "Function(", "media", "new Function(): ejecución de cadenas como código"},
+        {".src", ".src =", "baja", "Asignación a .src: revisa si el valor viene de la entrada"},
+        {"location.href", "location.href", "baja", "location.href: posible redirección con datos de entrada"},
+        {"href", "href =", "baja", "Asignación a href: revisa si el valor viene de la entrada"},
+    };
+
+    private int fzzConfidenceCount(String conf) {
+        int n = 0;
+        for (String f : fzzFindings) if (f.contains("confianza " + conf)) n++;
+        return n;
+    }
+
+    private void fzzPause() {
+        try { Thread.sleep(500); } catch (InterruptedException ignored) { }
+    }
+
+    // Añade un indicador FZZ deduplicado por clave: también entra en
+    // la lista de hallazgos del escaneo con la regla v3.3 (nunca ALTO
+    // por un indicador solo; la severidad la fija quien llama).
+    private void fzzAddFinding(String key, String severity, String code, String conf, String detail) {
+        if (fzzFindingKeys.contains(key)) return;
+        fzzFindingKeys.add(key);
+        String text = severity + " " + code + " · confianza " + conf + " · " + detail;
+        fzzFindings.add(text);
+        addScanFindingKeyed("fzz|" + key, text);
+    }
+
+    private String fzzExtractTitle(String body) {
+        if (body == null) return "(sin título)";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<title[^>]*>(.*?)</title>", java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL).matcher(body);
+        if (!m.find()) return "(sin título)";
+        String t = m.group(1).replaceAll("<[^>]*>", "").trim();
+        if (t.isEmpty()) return "(sin título)";
+        return t.length() > 120 ? t.substring(0, 120) : t;
+    }
+
+    // Petición GET directa con timeout de 10 s y cuerpo capado a 32 KB:
+    // devuelve {código, cuerpo, ms} o null sin respuesta.
+    private String[] fzzProbeTimed(String urlStr, String ua, String cookies) {
+        java.net.HttpURLConnection conn = null;
+        long start = System.currentTimeMillis();
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", ua);
+            if (cookies != null && !cookies.isEmpty()) conn.setRequestProperty("Cookie", cookies);
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            java.io.InputStream in;
+            try { in = conn.getInputStream(); } catch (Exception e) { in = conn.getErrorStream(); }
+            String body = "";
+            if (in != null) {
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int read, total = 0;
+                while ((read = in.read(chunk)) != -1 && total < 32 * 1024) { buf.write(chunk, 0, read); total += read; }
+                in.close();
+                body = new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            return new String[]{String.valueOf(code), body, String.valueOf(System.currentTimeMillis() - start)};
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // Recon de FZZ: UNA sola GET con redirecciones. Devuelve
+    // {código, URL final, tipo, tamaño B, ms, Server, X-Powered-By,
+    // Allow, título, cuerpo} con el cuerpo capado a 512 KB. Rellena
+    // el perfil y las firmas base (marcadores que ya estaban en la
+    // respuesta base, para no reportarlos como hallazgo después).
+    private String[] fzzFetchRecon(String urlStr, String ua, String cookies) {
+        java.net.HttpURLConnection conn = null;
+        long start = System.currentTimeMillis();
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", ua);
+            if (cookies != null && !cookies.isEmpty()) conn.setRequestProperty("Cookie", cookies);
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            String finalUrl = conn.getURL() == null ? urlStr : conn.getURL().toString();
+            String ctype = conn.getContentType() == null ? "(sin tipo)" : conn.getContentType();
+            String server = conn.getHeaderField("Server");
+            String powered = conn.getHeaderField("X-Powered-By");
+            String allow = conn.getHeaderField("Allow");
+            java.io.InputStream in;
+            try { in = conn.getInputStream(); } catch (Exception e) { in = conn.getErrorStream(); }
+            String body = "";
+            if (in != null) {
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int read, total = 0;
+                while ((read = in.read(chunk)) != -1 && total < 512 * 1024) { buf.write(chunk, 0, read); total += read; }
+                in.close();
+                body = new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            long ms = System.currentTimeMillis() - start;
+            return new String[]{String.valueOf(code), finalUrl, ctype, String.valueOf(body.length()), String.valueOf(ms), server == null ? "(ausente)" : server, powered == null ? "(ausente)" : powered, allow == null ? "(ausente)" : allow, fzzExtractTitle(body), body};
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // Ejecuta el recon y guarda el perfil. Devuelve false si falla.
+    private boolean fzzDoRecon(String target, String ua, String cookies) {
+        String[] r = fzzFetchRecon(target, ua, cookies);
+        if (r == null) return false;
+        fzzReconUrl = target;
+        fzzReconMs = Long.parseLong(r[4]);
+        fzzBaselineHas49 = r[9].contains("49");
+        fzzBaselineSignatures.clear();
+        String lower = r[9].toLowerCase(java.util.Locale.ROOT);
+        for (String m : FZZ_SENSITIVE_MARKERS) if (lower.contains(m)) fzzBaselineSignatures.add(m);
+        fzzReconProfile = "Recon: HTTP " + r[0] + " · final " + shortUrl(r[1]) + " · " + r[4] + " ms · título «" + r[8] + "» · " + r[2] + " · " + r[3] + " B · Server: " + r[5] + " · X-Powered-By: " + r[6] + " · Allow: " + r[7];
+        fzzReconDone = true;
+        termPrint("→ " + fzzReconProfile, Color.rgb(215, 220, 230));
+        return true;
+    }
+
+    private void runFzzRecon() {
+        String url = webView.getUrl();
+        if (url == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        if (fzzReconRunning) return;
+        fzzReconRunning = true;
+        final String target = url;
+        final String ua = webView.getSettings().getUserAgentString();
+        final String cookies = android.webkit.CookieManager.getInstance().getCookie(target);
+        termPrint("$ fzz recon → " + shortUrl(target), NEON_BLUE);
+        renderNow();
+        new Thread(() -> {
+            boolean ok = fzzDoRecon(target, ua, cookies);
+            runOnUiThread(() -> {
+                fzzReconRunning = false;
+                if (!ok) { fzzReconProfile = "Recon falló: sin respuesta del objetivo."; termPrint("✗ recon falló: sin respuesta", Color.rgb(255, 120, 120)); }
+                renderNow();
+            });
+        }).start();
+    }
+
+    // Auto-parámetros de FZZ: nombres de la query string + campos
+    // input/textarea/select de la página (vía JS en el WebView) +
+    // campos de formularios ya descubiertos en Cobertura. Deduplica,
+    // tope de 32. Sin candidatos, la ejecución se detiene.
+    private void runFzzAutoParams() {
+        String url = webView.getUrl();
+        if (url == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        java.util.LinkedHashSet<String> found = new java.util.LinkedHashSet<>();
+        java.util.Set<String> q = Uri.parse(url).getQueryParameterNames();
+        if (q != null) found.addAll(q);
+        for (String f : coverageFormFields) {
+            String[] parts = f.split("\\|");
+            if (parts.length >= 2 && !parts[1].isEmpty()) found.add(parts[1]);
+        }
+        final java.util.LinkedHashSet<String> base = found;
+        webView.evaluateJavascript("(function(){var s=new Set();try{var q=new URLSearchParams(location.search);q.forEach(function(v,k){s.add(k)});document.querySelectorAll('input,textarea,select').forEach(function(e){if(e.name)s.add(e.name)})}catch(e){}return JSON.stringify(Array.from(s));})()", value -> {
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray(unquote(value));
+                for (int i = 0; i < arr.length(); i++) base.add(arr.optString(i));
+            } catch (Exception ignored) { }
+            fzzAutoParams.clear();
+            for (String n : base) { if (!n.isEmpty() && fzzAutoParams.size() < 32) fzzAutoParams.add(n); }
+            fzzAutoParamsDone = true;
+            termPrint("$ fzz auto-parámetros → " + fzzAutoParams.size() + " candidato(s)" + (fzzAutoParams.isEmpty() ? " (sin candidatos: no se adivinan nombres)" : ": " + android.text.TextUtils.join(", ", fzzAutoParams)), fzzAutoParams.isEmpty() ? Color.rgb(255, 205, 100) : Color.rgb(105, 205, 150));
+            renderNow();
+        });
+    }
+
+    // Comprobación segura de FZZ: cargas NO destructivas, con pausa
+    // de 0,5 s entre solicitudes, timeout de 10 s y máx. 50
+    // solicitudes por ejecución. Por parámetro: (1) token sintético
+    // único de reflexión — exige que aparezca en la respuesta,
+    // confianza alta; (2) SSTI aritmética {{7*7}} — exige el 49 y
+    // que la línea base no lo contuviera, confianza media; (3)
+    // marcadores sensibles y anomalía de tiempo en la misma
+    // respuesta, confianza baja. Sin comandos de sistema, sin
+    // lectura de archivos, sin extracción. Si el recon previo
+    // falla, no se envía ningún payload.
+    private void runFzzSafeCheck() {
+        String url = webView.getUrl();
+        if (url == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        if (fzzSafeRunning) return;
+        fzzSafeRunning = true;
+        final String target = url;
+        final String ua = webView.getSettings().getUserAgentString();
+        final String cookies = android.webkit.CookieManager.getInstance().getCookie(target);
+        final String targetShort = shortUrl(target);
+        termPrint("$ fzz safe-check → " + targetShort, NEON_BLUE);
+        termPrint("! Solo en objetivos autorizados. Cargas no destructivas: indicadores, no prueba de explotación.", Color.rgb(255, 205, 100));
+        renderNow();
+        new Thread(() -> {
+            if (!fzzReconDone) {
+                termPrint("→ recon previo (una GET)…", Color.rgb(215, 220, 230));
+                if (!fzzDoRecon(target, ua, cookies)) {
+                    termPrint("✗ recon falló: no se envían payloads", Color.rgb(255, 120, 120));
+                    fzzSafeRunning = false;
+                    runOnUiThread(() -> { fzzSafeStatus = "Recon falló: comprobación detenida sin enviar payloads."; if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow(); });
+                    return;
+                }
+            }
+            java.util.ArrayList<String> params = new java.util.ArrayList<>();
+            if (fzzAutoParamsDone && !fzzAutoParams.isEmpty()) params.addAll(fzzAutoParams);
+            else { java.util.Set<String> q = Uri.parse(target).getQueryParameterNames(); if (q != null) params.addAll(q); }
+            if (params.isEmpty()) {
+                termPrint("→ sin parámetros: la ejecución se detiene, no se adivinan nombres", Color.rgb(255, 205, 100));
+                fzzSafeRunning = false;
+                fzzSafeExecuted = true;
+                runOnUiThread(() -> { fzzSafeStatus = "Sin parámetros candidatos: comprobación detenida sin enviar payloads."; if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow(); });
+                return;
+            }
+            String token = "fzz" + (System.currentTimeMillis() % 100000) + "x7";
+            String normUrl = normalizeScanUrl(target);
+            fzzSafeRequests = 0;
+            int checked = 0;
+            for (String name : params) {
+                if (!fzzSafeRunning) break;
+                if (fzzSafeRequests >= fzzSafeMaxRequests) { termPrint("→ límite de " + fzzSafeMaxRequests + " solicitudes alcanzado", Color.rgb(255, 205, 100)); break; }
+                checked++;
+                final String fName = name;
+                termPrint("$ fzz «" + name + "» → " + targetShort, NEON_BLUE);
+                // 1. Reflexión con token único (confianza alta).
+                if (fzzSafeRunning && fzzSafeRequests < fzzSafeMaxRequests) {
+                    String[] r = fzzProbeTimed(urlWithParam(target, name, token), ua, cookies);
+                    fzzSafeRequests++;
+                    if (r != null) {
+                        long ms = Long.parseLong(r[2]);
+                        if (r[1].contains(token)) {
+                            termPrint("  reflejo: token único presente en «" + name + "» (confianza alta)", Color.rgb(105, 205, 150));
+                            final String detail = "token único reflejado en «" + fName + "» · " + targetShort + " · HTTP " + r[0] + " · fragmento: " + snippetAround(r[1], token);
+                            runOnUiThread(() -> fzzAddFinding("reflect|" + normUrl + "|" + fName, "[INFO]", "fzz-reflect", "alta", detail));
+                        } else termPrint("  reflejo: token ausente en «" + name + "»", Color.rgb(215, 220, 230));
+                        String lower = r[1].toLowerCase(java.util.Locale.ROOT);
+                        for (String m : FZZ_SENSITIVE_MARKERS) {
+                            if (lower.contains(m) && !fzzBaselineSignatures.contains(m)) {
+                                final String mm = m;
+                                final String detail2 = "marcador «" + mm + "» en la respuesta de «" + fName + "», ausente en la línea base · " + targetShort;
+                                runOnUiThread(() -> fzzAddFinding("marker|" + mm + "|" + normUrl + "|" + fName, "[INFO]", "fzz-marker", "baja", detail2));
+                            }
+                        }
+                        if (ms > fzzReconMs * 2 + 1000 && ms >= 2000) {
+                            final String detail3 = "anomalía de tiempo en «" + fName + "»: " + ms + " ms frente a base " + fzzReconMs + " ms · " + targetShort;
+                            runOnUiThread(() -> fzzAddFinding("time|" + normUrl + "|" + fName, "[INFO]", "fzz-time", "baja", detail3));
+                        }
+                    } else termPrint("  reflejo: sin respuesta en «" + name + "»", Color.rgb(215, 220, 230));
+                    fzzPause();
+                }
+                // 2. SSTI aritmética controlada {{7*7}} → 49.
+                if (fzzSafeRunning && fzzSafeRequests < fzzSafeMaxRequests) {
+                    String[] r = fzzProbeTimed(urlWithParam(target, name, "{{7*7}}"), ua, cookies);
+                    fzzSafeRequests++;
+                    if (r != null && r[1].contains("49") && !fzzBaselineHas49) {
+                        termPrint("  ssti: 7*7=49 en «" + name + "» (confianza media)", Color.rgb(255, 205, 100));
+                        final String detail = "SSTI: {{7*7}} devolvió 49 en «" + fName + "» (la línea base no contenía 49) · " + targetShort + " · HTTP " + r[0];
+                        runOnUiThread(() -> fzzAddFinding("ssti|" + normUrl + "|" + fName, "[MEDIO]", "fzz-ssti", "media", detail));
+                    } else if (r != null && r[1].contains("49") && fzzBaselineHas49) {
+                        termPrint("  ssti: 49 ya estaba en la línea base en «" + name + "» (falso positivo evitado)", Color.rgb(215, 220, 230));
+                    } else termPrint("  ssti: sin resultado 49 en «" + name + "»", Color.rgb(215, 220, 230));
+                    fzzPause();
+                }
+            }
+            fzzSafeRunning = false;
+            fzzSafeExecuted = true;
+            final int totalReq = fzzSafeRequests;
+            final int totalInd = fzzFindings.size();
+            final int totalChecked = checked;
+            runOnUiThread(() -> {
+                fzzSafeStatus = "Comprobación segura terminada: " + totalChecked + " parámetros, " + totalReq + " solicitudes, " + totalInd + " indicadores (alta " + fzzConfidenceCount("alta") + " · media " + fzzConfidenceCount("media") + " · baja " + fzzConfidenceCount("baja") + ").";
+                termPrint("$ fzz terminado: " + totalReq + " solicitudes · " + totalInd + " indicadores", Color.rgb(105, 205, 150));
+                if (activePanel.equals("TERMINAL") || activePanel.equals("OWASP")) renderNow();
+            });
+        }).start();
+    }
+
+    // SAST de FZZ sobre los bundles cargados (máx. 5, hasta 200 KB
+    // cada uno, como los sumideros). Reglas conservadoras con línea
+    // aproximada y fragmento. Solo indicadores, revisión manual.
+    private void runFzzSast() {
+        if (jsBundlesJson == null) { Toast.makeText(this, "Primero analiza los bundles JS", Toast.LENGTH_SHORT).show(); return; }
+        if (fzzSastRunning) return;
+        final java.util.ArrayList<String> urls = bundleUrls();
+        if (urls.isEmpty()) { Toast.makeText(this, "No hay bundles para analizar", Toast.LENGTH_SHORT).show(); return; }
+        fzzSastRunning = true;
+        fzzSastResults = "Analizando SAST en " + Math.min(urls.size(), 5) + " bundles…";
+        renderNow();
+        new Thread(() -> {
+            java.util.ArrayList<String> found = new java.util.ArrayList<>();
+            int limit = Math.min(urls.size(), 5);
+            for (int i = 0; i < limit; i++) {
+                String url = urls.get(i);
+                String shortName = bundleShortName(url);
+                String src = fetchBundleText(url);
+                if (src == null) continue;
+                for (String[] rule : FZZ_SAST_RULES) {
+                    int idx = src.indexOf(rule[1]);
+                    if (idx < 0) continue;
+                    int line = 1;
+                    for (int k = 0; k < idx; k++) if (src.charAt(k) == '\n') line++;
+                    String frag = src.substring(Math.max(0, idx - 40), Math.min(src.length(), idx + 80)).replace('\n', ' ').replace('\r', ' ').trim();
+                    if (frag.length() > 120) frag = frag.substring(0, 120);
+                    found.add(rule[0] + " · " + shortName + " · línea " + line + " · " + rule[2] + " · " + rule[3] + " · «" + frag + "»");
+                }
+            }
+            final java.util.ArrayList<String> results = found;
+            runOnUiThread(() -> {
+                fzzSastRunning = false;
+                fzzSastFindings = results;
+                fzzSastResults = results.isEmpty() ? "SAST: sin indicadores en los bundles analizados (revisión manual; no prueban explotación)." : "SAST: " + results.size() + " indicador(es) en bundles (revisión manual; no prueban explotación).";
+                renderNow();
             });
         }).start();
     }
