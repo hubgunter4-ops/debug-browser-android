@@ -171,6 +171,17 @@ public class MainActivity extends Activity {
     private String intruderUa;
     private String scanStatus;
     private java.util.ArrayList<String> scanFindings = new java.util.ArrayList<>();
+    // v3.3: deduplicación y severidad por evidencia. Cada hallazgo tiene
+    // una clave estable (sin índice de formulario ni nº de envío): si se
+    // repite, solo sube "veces visto" en vez de crear otra línea.
+    private java.util.LinkedHashMap<String, Integer> scanFindingSeen = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, Integer> scanFindingIndex = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, String> scanFindingCtx = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, String> scanFindingDirect = new java.util.LinkedHashMap<>();
+    private String scanWafNote;
+    private String scanCspValue;
+    // v3.3 (D): el registro de red colapsa recursos estáticos por defecto.
+    private boolean showCollapsedNetwork;
     private int scanReflected;
     private int scanVuln;
     private java.util.LinkedHashMap<String, String> coverageContexts = new java.util.LinkedHashMap<>();
@@ -474,13 +485,88 @@ public class MainActivity extends Activity {
                 return;
             }
             addPanelText("Eventos CDP Network · " + cdpNetworkRecords.size(), NEON_BLUE_HEADING);
+            addPanelButton(showCollapsedNetwork ? "Ocultar recursos estáticos colapsados" : "Mostrar recursos estáticos colapsados", v -> { showCollapsedNetwork = !showCollapsedNetwork; renderNow(); });
+            // v3.3 (D): primera pasada para saber qué requestId son
+            // recursos estáticos colapsables (se recorren al revés al
+            // pintar, y la RESPONSE llega antes que su REQUEST).
+            java.util.HashSet<String> collapsedIds = new java.util.HashSet<>();
+            java.util.LinkedHashMap<String, Integer> collapsedByHost = new java.util.LinkedHashMap<>();
+            for (String rec : cdpNetworkRecords) {
+                if (rec.startsWith("REQUEST ") && isCollapsedNetworkEntry(rec)) {
+                    String id = cdpRequestId(rec);
+                    if (id != null) collapsedIds.add(id);
+                    String host = networkEntryHost(rec);
+                    Integer n = collapsedByHost.get(host);
+                    collapsedByHost.put(host, (n == null ? 0 : n) + 1);
+                }
+            }
+            if (!collapsedByHost.isEmpty() && !showCollapsedNetwork) {
+                for (java.util.Map.Entry<String, Integer> e : collapsedByHost.entrySet()) {
+                    addPanelText("• " + e.getValue() + " recursos estáticos colapsados (" + e.getKey() + ")", Color.LTGRAY);
+                }
+            }
             int shown = 0;
             for (int i = cdpNetworkRecords.size() - 1; i >= 0 && shown < MAX_RENDERED_ROWS; i--) {
-                addPanelText(cdpNetworkRecords.get(i), Color.rgb(215, 220, 230));
+                String rec = cdpNetworkRecords.get(i);
+                String reqId = cdpRequestId(rec);
+                if (reqId != null && collapsedIds.contains(reqId)) {
+                    if (showCollapsedNetwork) { addPanelText(rec, Color.rgb(150, 155, 165)); shown++; }
+                    continue;
+                }
+                if (rec.startsWith("REQUEST ") && isCollapsedNetworkEntry(rec)) {
+                    if (showCollapsedNetwork) { addPanelText(rec, Color.rgb(150, 155, 165)); shown++; }
+                    continue;
+                }
+                addPanelText(rec, Color.rgb(215, 220, 230));
                 shown++;
             }
             if (cdpNetworkRecords.size() > MAX_RENDERED_ROWS) addPanelText("Mostrando los " + MAX_RENDERED_ROWS + " eventos más recientes.", Color.LTGRAY);
         }
+    }
+
+    // v3.3 (D): un registro de red es "estático colapsable" si es un
+    // recurso estático (css, fuentes, imágenes, favicon) o telemetría
+    // (Analytics/GTM). Documentos y POST nunca se colapsan. No se pierde
+    // ninguna entrada: solo se agrupa en la vista y en la exportación.
+    private boolean isCollapsedNetworkEntry(String entry) {
+        if (entry == null) return false;
+        if (entry.contains("  DOCUMENTO  ")) return false;
+        String lower = entry.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("request ")) {
+            String[] parts = entry.split("  ", -1);
+            if (parts.length >= 3 && "post".equals(parts[2].trim().toLowerCase(java.util.Locale.ROOT))) return false;
+        } else if (entry.startsWith("POST")) return false;
+        if (lower.contains("googletagmanager.com") || lower.contains("google-analytics.com")) return true;
+        int urlStart = lower.indexOf("https://");
+        if (urlStart < 0) urlStart = lower.indexOf("http://");
+        if (urlStart < 0) return false;
+        int urlEnd = lower.indexOf('\n', urlStart);
+        String url = urlEnd < 0 ? lower.substring(urlStart) : lower.substring(urlStart, urlEnd);
+        int q = url.indexOf('?'); if (q >= 0) url = url.substring(0, q);
+        int h = url.indexOf('#'); if (h >= 0) url = url.substring(0, h);
+        return url.endsWith(".css") || url.endsWith(".woff2") || url.endsWith(".woff") || url.endsWith(".ttf")
+                || url.endsWith(".jpg") || url.endsWith(".jpeg") || url.endsWith(".png") || url.endsWith(".webp")
+                || url.endsWith(".svg") || url.endsWith(".ico") || url.contains("/favicon");
+    }
+
+    private String networkEntryHost(String entry) {
+        if (entry == null) return "(sin dominio)";
+        try {
+            int s = entry.indexOf("://");
+            if (s < 0) return "(sin dominio)";
+            int e = entry.indexOf('/', s + 3);
+            if (e < 0) e = entry.indexOf('\n', s + 3);
+            if (e < 0) e = entry.length();
+            return entry.substring(s + 3, e);
+        } catch (Exception ignored) { return "(sin dominio)"; }
+    }
+
+    private String cdpRequestId(String rec) {
+        if (rec == null) return null;
+        String[] parts = rec.split("  ", -1);
+        if (parts.length < 2) return null;
+        if (!parts[0].equals("REQUEST") && !parts[0].equals("RESPONSE") && !parts[0].equals("FINISHED") && !parts[0].equals("FAILED")) return null;
+        return parts[1];
     }
 
     private void showToolView(String title, String state, String description, String metricOne, String metricTwo, String metricThree) {
@@ -1055,6 +1141,7 @@ public class MainActivity extends Activity {
             case "comentario": return "comentario";
             case "script": return "script";
             case "css": return "CSS";
+            case "titulo": return "título";
             default: return "entre etiquetas";
         }
     }
@@ -1481,6 +1568,9 @@ public class MainActivity extends Activity {
                 + "var last = tags ? tags[tags.length - 1] : '';"
                 + "if (/^<script/i.test(last)) ctx = 'script';"
                 + "else if (/^<style/i.test(last)) ctx = 'css';"
+                + "var ti = before.lastIndexOf('<title');"
+                + "var tc = before.lastIndexOf('</title>');"
+                + "if (ti > tc) ctx = 'titulo';"
                 + "}"
                 + "}"
                 + "hits.push({ctx: ctx, snippet: before.slice(-70) + token + after.slice(0, 50)});"
@@ -1494,6 +1584,10 @@ public class MainActivity extends Activity {
 
     private void handleCanaryResult(String json) {
         String result;
+        // v3.3: primer contexto y fragmento del reflejo, para clasificar
+        // la severidad por evidencia en addReflectedFinding.
+        String firstCtx = "etiqueta";
+        String firstSnippet = "";
         try {
             org.json.JSONObject data = new org.json.JSONObject(json);
             int count = data.optInt("count");
@@ -1509,6 +1603,12 @@ public class MainActivity extends Activity {
                         org.json.JSONObject hit = hits.optJSONObject(i);
                         if (hit == null) continue;
                         String ctx = hit.optString("ctx", "etiqueta");
+                        // v3.3: se guarda el contexto más peligroso de
+                        // todos los reflejos (script > atributo > CSS >
+                        // etiqueta > título > comentario), no el primero:
+                        // el <title> suele ir antes en el DOM y taparía
+                        // un reflejo en el cuerpo.
+                        if (firstSnippet.isEmpty() || canaryCtxRank(ctx) > canaryCtxRank(firstCtx)) { firstCtx = ctx; firstSnippet = hit.optString("snippet", ""); }
                         Integer n = byCtx.get(ctx);
                         byCtx.put(ctx, (n == null ? 0 : n) + 1);
                         Integer total = canaryContextCounts.get(ctx);
@@ -1541,7 +1641,7 @@ public class MainActivity extends Activity {
         if (target != null && coveragePendingPageKey != null && pageCoverageKey() != null && !pageCoverageKey().equals(coveragePendingPageKey)) clearCoverageState();
         coveragePendingPageKey = null;
         if (scanRunning && target != null) {
-            if (result.startsWith("Canario encontrado")) { scanReflected++; addScanFinding("[MEDIO] Dato reflejado en " + target); }
+            if (result.startsWith("Canario encontrado")) addReflectedFinding(target, firstCtx, firstSnippet);
             advanceScanForStep(scanCurrentId);
         }
         if (activePanel.equals("OWASP")) renderNow();
@@ -1605,7 +1705,9 @@ public class MainActivity extends Activity {
         if (pendingKey != null) coverageResults.put(pendingKey, result.split("\n")[0]);
         coveragePendingPageKey = null;
         if (scanRunning) {
-            if (result.contains(": intacto")) addScanFinding("[MEDIO] Caracteres críticos regresan intactos (ver Caracteres)");
+            boolean intact = result.contains(": intacto");
+            noteProbeResultOnReflections(intact);
+            if (intact && scanFindingCtx.isEmpty()) addScanFindingKeyed("probe-chars", "[MEDIO] Caracteres críticos regresan intactos (ver Caracteres)");
             advanceScanForStep(scanCurrentId);
         }
         if (activePanel.equals("OWASP")) renderNow();
@@ -1665,12 +1767,11 @@ public class MainActivity extends Activity {
                 wafResults = result;
                 coverageResults.put("waf:script", result);
                 coveragePendingPageKey = null;
-                if (scanRunning) {
-                    if (!blocked.isEmpty()) addScanFinding("[INFO] WAF activo (" + String.join(", ", blocked) + ")");
-                    else if (!suspect.isEmpty()) addScanFinding("[INFO] Posible WAF (" + String.join(", ", suspect) + ")");
-                    else addScanFinding("[INFO] Sin bloqueo WAF detectado (3 vectores)");
-                    advanceScanIfCurrent("waf");
-                }
+                // v3.3 (E): el WAF no es un hallazgo, es cobertura. Se
+                // guarda en scanWafNote y se muestra en la sección
+                // "Cobertura" del reporte, no en la lista de hallazgos.
+                scanWafNote = result;
+                if (scanRunning) advanceScanIfCurrent("waf");
                 termPrint("→ " + result, Color.rgb(215, 220, 230));
                 if (activePanel.equals("OWASP")) renderNow();
             });
@@ -1770,14 +1871,20 @@ public class MainActivity extends Activity {
                 securityHeadersResults = securityFinal;
                 if (errorFinal == null) termPrint("→ HTTP " + codeFinal + " · CSP " + (cspFinal == null ? "ausente" : "presente") + " · cookies: " + cookiesFinal.size(), Color.rgb(215, 220, 230));
                 else termPrint("→ error: " + errorFinal, Color.rgb(255, 120, 120));
+                // v3.3 (E): el valor real de la CSP se guarda para la
+                // sección propia del reporte; el hallazgo lleva el valor
+                // resumido, no solo "débil o ausente".
+                scanCspValue = cspFinal;
                 if (scanRunning) {
-                    if (cspResults != null && (cspResults.contains("Sin CSP") || cspResults.contains("unsafe-inline") || cspResults.contains("unsafe-eval"))) addScanFinding("[MEDIO] CSP débil o ausente (ver sección CSP)");
-                    if (cookieResults != null && cookieResults.contains("HttpOnly: NO")) addScanFinding("[MEDIO] Hay cookies sin HttpOnly (ver sección Cookies)");
-                    if (cookieResults != null && cookieResults.contains("Secure: NO")) addScanFinding("[MEDIO] Hay cookies sin Secure (ver sección Cookies)");
-                    if (cookieResults != null && cookieResults.contains("SameSite: sin SameSite")) addScanFinding("[BAJO] Hay cookies sin SameSite (ver sección Cookies)");
-                    if (securityFinal != null && securityFinal.contains("Strict-Transport-Security: ausente")) addScanFinding("[MEDIO] Falta Strict-Transport-Security");
-                    if (securityFinal != null && securityFinal.contains("X-Frame-Options: ausente")) addScanFinding("[MEDIO] Falta X-Frame-Options (clickjacking)");
-                    if (securityFinal != null && securityFinal.contains("X-Content-Type-Options: ausente")) addScanFinding("[MEDIO] Falta X-Content-Type-Options");
+                    if (cspFinal == null) addScanFindingKeyed("csp", "[INFO] Sin CSP (ver sección CSP)");
+                    else if (cspFinal.toLowerCase(java.util.Locale.ROOT).contains("unsafe-inline") || cspFinal.toLowerCase(java.util.Locale.ROOT).contains("unsafe-eval")) addScanFindingKeyed("csp", "[MEDIO] CSP débil: " + shortCsp(cspFinal) + " (ver sección CSP)");
+                    else addScanFindingKeyed("csp", "[INFO] CSP presente sin unsafe-inline ni unsafe-eval (ver sección CSP)");
+                    if (cookieResults != null && cookieResults.contains("HttpOnly: NO")) addScanFindingKeyed("cookie-httponly", "[MEDIO] Hay cookies sin HttpOnly (ver sección Cookies)");
+                    if (cookieResults != null && cookieResults.contains("Secure: NO")) addScanFindingKeyed("cookie-secure", "[MEDIO] Hay cookies sin Secure (ver sección Cookies)");
+                    if (cookieResults != null && cookieResults.contains("SameSite: sin SameSite")) addScanFindingKeyed("cookie-samesite", "[BAJO] Hay cookies sin SameSite (ver sección Cookies)");
+                    if (securityFinal != null && securityFinal.contains("Strict-Transport-Security: ausente")) addScanFindingKeyed("hsts", "[MEDIO] Falta Strict-Transport-Security");
+                    if (securityFinal != null && securityFinal.contains("X-Frame-Options: ausente")) addScanFindingKeyed("xfo", "[MEDIO] Falta X-Frame-Options (clickjacking)");
+                    if (securityFinal != null && securityFinal.contains("X-Content-Type-Options: ausente")) addScanFindingKeyed("xcto", "[MEDIO] Falta X-Content-Type-Options");
                     advanceScanIfCurrent("headers");
                 }
                 if (activePanel.equals("OWASP")) renderNow();
@@ -2189,7 +2296,7 @@ public class MainActivity extends Activity {
         if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
         scanRunning = true;
         scanAwaitingDiscover = true;
-        scanFindings.clear();
+        clearScanFindings();
         scanSteps.clear();
         scanStepIndex = 0;
         scanStepId = 0;
@@ -2211,8 +2318,241 @@ public class MainActivity extends Activity {
     }
 
     private void addScanFinding(String finding) {
-        if (scanFindings.size() >= 20) return;
+        addScanFindingKeyed(finding, finding);
+    }
+
+    // v3.3: añade un hallazgo deduplicado. Si la clave ya existe, no
+    // crea otra línea: sube el contador y reescribe la línea con
+    // "· visto ×N". Devuelve true si es un hallazgo nuevo.
+    private boolean addScanFindingKeyed(String key, String finding) {
+        Integer seen = scanFindingSeen.get(key);
+        if (seen != null) {
+            int n = seen + 1;
+            scanFindingSeen.put(key, n);
+            Integer idx = scanFindingIndex.get(key);
+            if (idx != null && idx < scanFindings.size()) {
+                String base = scanFindings.get(idx);
+                int cut = base.indexOf(" · visto ×");
+                if (cut >= 0) base = base.substring(0, cut);
+                scanFindings.set(idx, base + " · visto ×" + n);
+            }
+            return false;
+        }
+        if (scanFindings.size() >= 40) return false;
+        scanFindingSeen.put(key, 1);
+        scanFindingIndex.put(key, scanFindings.size());
         scanFindings.add(finding);
+        return true;
+    }
+
+    private int countScanFindings(String prefix) {
+        int n = 0;
+        for (String f : scanFindings) if (f.startsWith(prefix)) n++;
+        return n;
+    }
+
+    private void clearScanFindings() {
+        scanFindings.clear();
+        scanFindingSeen.clear();
+        scanFindingIndex.clear();
+        scanFindingCtx.clear();
+        scanFindingDirect.clear();
+        scanWafNote = null;
+        scanCspValue = null;
+    }
+
+    // URL normalizada para la clave de deduplicación: sin query (ahí
+    // viaja el canario), sin fragmento y sin barra final sobrante.
+    private String normalizeScanUrl(String url) {
+        if (url == null) return "(sin URL)";
+        try {
+            android.net.Uri u = android.net.Uri.parse(url);
+            String clean = u.getScheme() + "://" + u.getHost() + (u.getPath() == null ? "" : u.getPath());
+            while (clean.length() > 1 && clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
+            return clean;
+        } catch (Exception e) { return url; }
+    }
+
+    // v3.3: peligrosidad del contexto de un reflejo, para quedarse con
+    // el peor al clasificar (un reflejo en script pesa más que en título).
+    private int canaryCtxRank(String ctx) {
+        if ("script".equals(ctx)) return 5;
+        if ("atributo".equals(ctx)) return 4;
+        if ("css".equals(ctx)) return 3;
+        if ("etiqueta".equals(ctx)) return 2;
+        if ("titulo".equals(ctx)) return 1;
+        return 0;
+    }
+
+    // v3.3 (A/B): reflejo deduplicado con severidad por evidencia. La
+    // clave no incluye el índice del formulario: post:0 y post:1 con el
+    // mismo campo son el mismo hallazgo (veces 2). El canario es
+    // alfanumérico, así que su codificación no se ve en el propio token:
+    // la severidad inicial es INFO y la sonda de caracteres (paso
+    // posterior del escaneo) la sube a MEDIO si los caracteres críticos
+    // regresan intactos.
+    private void addReflectedFinding(String target, String ctx, String snippet) {
+        String method = "GET";
+        String param = target;
+        if (target.startsWith("post:")) { method = "POST"; param = target.substring(5); }
+        else if (target.startsWith("form:")) { method = "GET"; param = target.substring(5); }
+        else if (target.startsWith("get:")) param = target.substring(4);
+        else if (target.startsWith("cookie:")) { method = "COOKIE"; param = target.substring(7); }
+        else if (target.startsWith("json:")) { method = "JSON"; param = target.substring(5); }
+        else if (target.startsWith("header:")) { method = "CABECERA"; param = target.substring(7); }
+        // Quita el índice del formulario ("0:search_query" -> "search_query").
+        int colon = param.indexOf(':');
+        if (colon >= 0 && param.substring(0, colon).matches("\\d+")) param = param.substring(colon + 1);
+        String pageUrl = normalizeScanUrl(webView.getUrl());
+        String key = "canary|" + method + "|" + pageUrl + "|" + param + "|" + ctx;
+        String shown = snippet == null ? "" : snippet.replace("\n", " ").replace("\r", " ");
+        if (shown.length() > 120) shown = shown.substring(0, 120) + "…";
+        String where = "titulo".equals(ctx) ? "solo en el título de la página" : "en " + contextName(ctx);
+        String text = "[INFO] Dato reflejado en " + method + " «" + param + "» (" + where + "; codificación pendiente de sonda de caracteres; fragmento: …" + shown + "…)";
+        boolean isNew = addScanFindingKeyed(key, text);
+        scanFindingCtx.put(key, ctx);
+        if (isNew) { scanReflected++; verifyReflectionDirect(key); }
+    }
+
+    // v3.3 (C): verificación directa del reflejo. El WebView no expone
+    // el estado HTTP, así que se repite la comprobación con
+    // HttpURLConnection en un hilo de fondo, con el User-Agent y las
+    // cookies de sesión capturados en el hilo principal (patrón v3.2).
+    // Guarda estado, URL final tras redirecciones y si el canario está
+    // en el cuerpo; no cambia la severidad, solo aporta evidencia.
+    private void verifyReflectionDirect(final String key) {
+        final String pageUrl = webView.getUrl();
+        if (pageUrl == null) return;
+        final String ua = webView.getSettings().getUserAgentString();
+        final String sessionCookies = android.webkit.CookieManager.getInstance().getCookie(pageUrl);
+        final String token = canaryToken == null ? "" : canaryToken.trim();
+        new Thread(() -> {
+            final String evidence = directReflectionEvidence(pageUrl, ua, sessionCookies, token);
+            runOnUiThread(() -> {
+                scanFindingDirect.put(key, evidence);
+                Integer idx = scanFindingIndex.get(key);
+                if (idx == null || idx >= scanFindings.size()) return;
+                String base = scanFindings.get(idx);
+                int cut = base.indexOf(" · visto ×");
+                String seenSuffix = cut >= 0 ? base.substring(cut) : "";
+                if (cut >= 0) base = base.substring(0, cut);
+                int d = base.indexOf(" · Directo: ");
+                if (d >= 0) base = base.substring(0, d);
+                scanFindings.set(idx, base + " · Directo: " + evidence + seenSuffix);
+                if (activePanel.equals("OWASP") || activePanel.equals("REPORTE")) renderNow();
+            });
+        }).start();
+    }
+
+    private String directReflectionEvidence(String startUrl, String ua, String sessionCookies, String token) {
+        String current = startUrl;
+        java.util.ArrayList<String> hops = new java.util.ArrayList<>();
+        int code = -1;
+        String body = "";
+        String error = null;
+        for (int hop = 0; hop <= 5; hop++) {
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL(current).openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("User-Agent", ua);
+                if (sessionCookies != null && !sessionCookies.isEmpty()) conn.setRequestProperty("Cookie", sessionCookies);
+                conn.setInstanceFollowRedirects(false);
+                code = conn.getResponseCode();
+                hops.add("HTTP " + code + " " + shortUrl(current));
+                String loc = conn.getHeaderField("Location");
+                if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && loc != null && hop < 5) {
+                    try { current = new java.net.URL(new java.net.URL(current), loc).toString(); } catch (Exception e) { break; }
+                    conn.disconnect();
+                    continue;
+                }
+                java.io.InputStream in;
+                try { in = conn.getInputStream(); } catch (Exception e) { in = conn.getErrorStream(); }
+                if (in != null) {
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int read, total = 0;
+                    while ((read = in.read(chunk)) != -1 && total < 64 * 1024) { buf.write(chunk, 0, read); total += read; }
+                    in.close();
+                    body = new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+                }
+                break;
+            } catch (Exception e) { error = e.getMessage(); break; }
+            finally { if (conn != null) conn.disconnect(); }
+        }
+        if (error != null) return "sin respuesta (" + error + ")";
+        String finalUrl = shortUrl(current);
+        String hopsText = hops.size() > 1 ? " · saltos: " + String.join(" → ", hops) : "";
+        if (token.isEmpty()) return "HTTP " + code + " · final " + finalUrl + hopsText;
+        boolean inBody = body.contains(token);
+        boolean inTitle = false;
+        if (inBody) {
+            String lowerBody = body.toLowerCase(java.util.Locale.ROOT);
+            int ti = lowerBody.indexOf("<title");
+            int tc = lowerBody.indexOf("</title>");
+            int tk = body.indexOf(token);
+            inTitle = ti >= 0 && tk > ti && (tc < 0 || tk < tc);
+        }
+        if (inBody) return "HTTP " + code + " · final " + finalUrl + " · canario en cuerpo" + (inTitle ? " (título)" : "") + hopsText;
+        return "HTTP " + code + " · final " + finalUrl + " · sin canario en cuerpo por GET directo (reflejo solo vía WebView/POST)" + hopsText;
+    }
+
+    // v3.3 (B): la sonda de caracteres es la evidencia de codificación
+    // del reflejo. Si algún carácter crítico regresa intacto, los
+    // reflejos INFO (salvo título y comentario) suben a MEDIO; si todos
+    // se codifican o eliminan, quedan en INFO con la nota.
+    private void noteProbeResultOnReflections(boolean anyIntact) {
+        for (java.util.Map.Entry<String, String> e : scanFindingCtx.entrySet()) {
+            String key = e.getKey();
+            String ctx = e.getValue();
+            Integer idx = scanFindingIndex.get(key);
+            if (idx == null || idx >= scanFindings.size()) continue;
+            String base = scanFindings.get(idx);
+            int cut = base.indexOf(" · visto ×");
+            String seenSuffix = cut >= 0 ? base.substring(cut) : "";
+            if (cut >= 0) base = base.substring(0, cut);
+            int directCut = base.indexOf(" · Directo: ");
+            String directSuffix = directCut >= 0 ? base.substring(directCut) : "";
+            if (directCut >= 0) base = base.substring(0, directCut);
+            if (anyIntact && !"titulo".equals(ctx) && !"comentario".equals(ctx) && base.startsWith("[INFO] Dato reflejado")) {
+                base = "[MEDIO] " + base.substring("[INFO] ".length()) + " · caracteres críticos intactos (ver Caracteres)";
+            } else if (!anyIntact && base.startsWith("[INFO] Dato reflejado")) {
+                base = base.replace("; codificación pendiente de sonda de caracteres", "; caracteres codificados o eliminados por el servidor");
+            }
+            scanFindings.set(idx, base + directSuffix + seenSuffix);
+        }
+        if (anyIntact) termPrint("→ sonda: caracteres críticos intactos; reflejos subidos a MEDIO", Color.rgb(255, 205, 100));
+    }
+
+    private String snippetAround(String body, String needle) {
+        if (body == null || needle == null) return "";
+        int idx = body.indexOf(needle);
+        if (idx < 0) return "";
+        int start = Math.max(0, idx - 60);
+        int end = Math.min(body.length(), idx + needle.length() + 60);
+        return "…" + body.substring(start, end).replace("\n", " ").replace("\r", " ") + "…";
+    }
+
+    private String shortCsp(String csp) {
+        if (csp == null) return "ausente";
+        String s = csp.replace("\n", " ").trim();
+        return s.length() > 120 ? s.substring(0, 120) + "…" : s;
+    }
+
+    // Extrae las directivas CSP que más importan para el reporte.
+    private String cspDirectives(String csp) {
+        if (csp == null) return "Sin CSP: no hay directivas que parsear.";
+        StringBuilder out = new StringBuilder();
+        String[] want = {"script-src", "default-src", "object-src", "base-uri", "style-src"};
+        String lower = csp.toLowerCase(java.util.Locale.ROOT);
+        for (String d : want) {
+            int i = lower.indexOf(d);
+            if (i < 0) { out.append("• ").append(d).append(": no declarada\n"); continue; }
+            int end = csp.indexOf(';', i);
+            out.append("• ").append(end < 0 ? csp.substring(i).trim() : csp.substring(i, end).trim()).append("\n");
+        }
+        return out.toString();
     }
 
     private void advanceScanForStep(int stepId) {
@@ -2383,7 +2723,7 @@ public class MainActivity extends Activity {
         boolean vuln = xssAlertText != null;
         xssTestActive = false;
         coverageResults.put(key, vuln ? "VULNERABLE — el payload ejecutó JavaScript" : "sin ejecución");
-        if (vuln) { scanVuln++; addScanFinding("[ALTO] XSS ejecutado en " + key); }
+        if (vuln) { scanVuln++; addScanFindingKeyed("xss|" + key, "[ALTO] XSS ejecutado en " + key + " (alert capturado)"); }
         xssAlertText = null;
         if (scanRunning) advanceScanForStep(scanCurrentId);
         else if (activePanel.equals("OWASP")) renderNow();
@@ -2392,11 +2732,18 @@ public class MainActivity extends Activity {
     private void finishScan() {
         scanRunning = false;
         StringBuilder out = new StringBuilder();
+        // v3.3 (E): resumen con conteos por severidad y reflejos
+        // distintos (no envíos), para que el resultado sea legible.
         out.append("Escaneo terminado. Puntos probados: ").append(coverageTested.size())
-           .append("  •  Reflejados: ").append(scanReflected)
+           .append("  •  Reflejos distintos: ").append(scanReflected)
            .append("  •  Con ejecución XSS: ").append(scanVuln)
-           .append("  •  Hallazgos: ").append(scanFindings.size()).append("\n");
-        if (scanFindings.isEmpty()) out.append("Sin hallazgos de ejecución. Los puntos reflejados están en Cobertura para probar otros payloads a mano.");
+           .append("  •  Hallazgos: ").append(scanFindings.size())
+           .append(" (ALTO ").append(countScanFindings("[ALTO]"))
+           .append(" · MEDIO ").append(countScanFindings("[MEDIO]"))
+           .append(" · INFO ").append(countScanFindings("[INFO]"))
+           .append(" · BAJO ").append(countScanFindings("[BAJO]")).append(")\n");
+        if (scanWafNote != null) out.append("WAF (cobertura): ").append(scanWafNote).append("\n");
+        if (scanVuln == 0) out.append("Sin ejecución XSS confirmada. Los reflejos están clasificados por evidencia (INFO salvo caracteres intactos) y la cobertura/WAF está en el Reporte.");
         scanStatus = out.toString();
         if (activePanel.equals("OWASP")) renderNow();
     }
@@ -2788,7 +3135,8 @@ public class MainActivity extends Activity {
         addPanelText("Reporte · hallazgos", NEON_BLUE_HEADING);
         addPanelText("Todo lo que encontraron el escaneo automático y el Intruso, en un solo lugar, listo para copiar o compartir.", Color.LTGRAY);
         int total = scanFindings.size() + intruderFindings.size();
-        addPanelText("Hallazgos: " + total + "  •  del escaneo: " + scanFindings.size() + "  •  del Intruso: " + intruderFindings.size(), Color.WHITE);
+        // v3.3 (E): resumen arriba con conteos por severidad.
+        addPanelText("Resumen: puntos probados " + coverageTested.size() + "  •  reflejos distintos " + scanReflected + "  •  ejecución XSS " + scanVuln + "  •  hallazgos " + total + " (ALTO " + countScanFindings("[ALTO]") + " · MEDIO " + countScanFindings("[MEDIO]") + " · INFO " + countScanFindings("[INFO]") + " · BAJO " + countScanFindings("[BAJO]") + ")", Color.WHITE);
         if (total == 0) addPanelText("Aún no hay hallazgos. Ejecuta el escaneo automático en OWASP o un ataque en el Intruso.", Color.LTGRAY);
         else {
             StringBuilder out = new StringBuilder();
@@ -2803,6 +3151,12 @@ public class MainActivity extends Activity {
             }
             addPanelText(out.toString(), Color.rgb(215, 220, 230));
         }
+        // v3.3 (E): CSP con su valor real y cobertura/WAF aparte, no
+        // como hallazgos en la lista.
+        if (cspResults != null || scanCspValue != null) {
+            addPanelText("CSP\n" + (cspResults != null ? cspResults : "Valor: " + (scanCspValue == null ? "ausente" : scanCspValue)), Color.rgb(215, 220, 230));
+        }
+        if (scanWafNote != null) addPanelText("Cobertura / WAF\n• " + scanWafNote + " (cobertura del escaneo, no un hallazgo)", Color.rgb(215, 220, 230));
         addPanelButton("Copiar reporte", v -> {
             String text = buildReportText();
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -2817,19 +3171,38 @@ public class MainActivity extends Activity {
             startActivity(Intent.createChooser(intent, "Compartir reporte"));
         });
         addPanelButton("Exportar registros (consola/red)", v -> exportRecords());
-        addPanelButton("Limpiar hallazgos", v -> { scanFindings.clear(); intruderFindings.clear(); renderNow(); });
+        addPanelButton("Limpiar hallazgos", v -> { clearScanFindings(); intruderFindings.clear(); renderNow(); });
     }
 
     private String buildReportText() {
         StringBuilder out = new StringBuilder();
         out.append("BrowserDebug · reporte de hallazgos\n");
         out.append("URL: ").append(webView.getUrl() == null ? "sin página" : webView.getUrl()).append("\n");
-        out.append("Fecha: ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date())).append("\n\n");
+        out.append("Fecha: ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date())).append("\n");
+        // v3.3 (E): resumen arriba con puntos probados, reflejos
+        // distintos, confirmados y conteo por severidad.
+        out.append("Resumen: puntos probados ").append(coverageTested.size())
+           .append(" · reflejos distintos ").append(scanReflected)
+           .append(" · confirmados (ALTO) ").append(scanVuln)
+           .append(" · ALTO ").append(countScanFindings("[ALTO]"))
+           .append(" · MEDIO ").append(countScanFindings("[MEDIO]"))
+           .append(" · INFO ").append(countScanFindings("[INFO]"))
+           .append(" · BAJO ").append(countScanFindings("[BAJO]")).append("\n\n");
         if (scanFindings.isEmpty() && intruderFindings.isEmpty()) out.append("Sin hallazgos.\n");
         if (!scanFindings.isEmpty()) {
             out.append("Del escaneo automático:\n");
             for (String f : scanFindings) out.append("- ").append(f).append("\n");
             out.append("\n");
+        }
+        if (scanCspValue != null || cspResults != null) {
+            out.append("CSP:\n");
+            out.append("Valor: ").append(scanCspValue == null ? "ausente" : scanCspValue).append("\n");
+            if (scanCspValue != null) out.append(cspDirectives(scanCspValue));
+            out.append("\n");
+        }
+        if (scanWafNote != null) {
+            out.append("Cobertura / sin bloqueo detectado:\n");
+            out.append("- WAF: ").append(scanWafNote).append("\n\n");
         }
         if (!intruderFindings.isEmpty()) {
             out.append("Del Intruso:\n");
@@ -3118,7 +3491,7 @@ public class MainActivity extends Activity {
             }
             final java.util.ArrayList<String> fFound = found;
             runOnUiThread(() -> {
-                for (String f : fFound) { addScanFinding(f); termPrint("→ " + f, Color.rgb(255, 205, 100)); }
+                for (String f : fFound) { addScanFindingKeyed(f, f); termPrint("→ " + f, Color.rgb(255, 205, 100)); }
                 if (fFound.isEmpty()) termPrint("→ " + kind + ": sin hallazgos", Color.rgb(215, 220, 230));
                 if (scanRunning) advanceScanIfCurrent(kind);
             });
@@ -3170,12 +3543,14 @@ public class MainActivity extends Activity {
             }
             conn.disconnect();
             String lower = body.toLowerCase(java.util.Locale.ROOT);
+            // v3.3 (B): "posible" no es confirmado: MEDIO, no ALTO.
+            // ALTO queda reservado a ejecución JS con alert capturado.
             if (kind.equals("sqli") && containsSqlError(lower)) {
-                return "[ALTO] Posible SQLi en " + target + " con «" + shortPayload(payload) + "» (error de base de datos en la respuesta)";
+                return "[MEDIO] Posible SQLi en " + target + " con «" + shortPayload(payload) + "» (error de base de datos en la respuesta)";
             } else if (kind.equals("traversal") && lower.contains("root:") && lower.contains("/bin/bash")) {
-                return "[ALTO] Posible path traversal en " + target + " (contenido de /etc/passwd en la respuesta)";
+                return "[MEDIO] Posible path traversal en " + target + " (contenido de /etc/passwd en la respuesta)";
             } else if (kind.equals("redirect") && (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && location != null && location.contains("example.com")) {
-                return "[ALTO] Posible redirección abierta en " + target + " (redirige a example.com)";
+                return "[MEDIO] Posible redirección abierta en " + target + " (redirige a example.com)";
             }
             return null;
         } catch (Exception ignored) {
@@ -3441,18 +3816,35 @@ public class MainActivity extends Activity {
             String[] r1 = directProbe(urlWithParam(baseUrl, name, token), ua);
             if (r1 != null && (r1[1].contains(token) || r1[1].contains(Uri.encode(token)))) {
                 termPrint("  canario REFLEJADO en «" + name + "» (HTTP " + r1[0] + ")", Color.rgb(255, 205, 100));
-                runOnUiThread(() -> addScanFinding("[ALTO] Parámetro «" + fName + "» refleja el canario (terminal)"));
+                // v3.3 (B): reflejo del canario es INFO (el token es
+                // alfanumérico y no prueba falta de codificación).
+                final String fText1 = "[INFO] Parámetro «" + fName + "» refleja el canario (terminal) · HTTP " + r1[0] + " · fragmento: " + snippetAround(r1[1], token);
+                final String fKey1 = "terminal|canary|" + fName;
+                runOnUiThread(() -> addScanFindingKeyed(fKey1, fText1));
             } else termPrint("  canario: sin reflejo en «" + name + "»" + (r1 == null ? " (sin respuesta)" : " (HTTP " + r1[0] + ")"), Color.rgb(215, 220, 230));
             String xss = "<img src=x onerror=alert(document.domain)>";
             String[] r2 = directProbe(urlWithParam(baseUrl, name, xss), ua);
-            if (r2 != null && (r2[1].contains(xss) || r2[1].contains(Uri.encode(xss)))) {
+            if (r2 != null && r2[1].contains(xss)) {
                 termPrint("  XSS REFLEJADO en «" + name + "» (HTTP " + r2[0] + ")", Color.rgb(255, 120, 120));
-                runOnUiThread(() -> addScanFinding("[ALTO] Parámetro «" + fName + "» refleja XSS (terminal)"));
+                // v3.3 (B): payload con < > intactos en el cuerpo es
+                // MEDIO; sin ejecución confirmada no es ALTO.
+                final String fText2 = "[MEDIO] Parámetro «" + fName + "» refleja XSS sin codificar (terminal) · HTTP " + r2[0] + " · fragmento: " + snippetAround(r2[1], xss);
+                final String fKey2 = "terminal|xss|" + fName;
+                runOnUiThread(() -> addScanFindingKeyed(fKey2, fText2));
+            } else if (r2 != null && r2[1].contains(Uri.encode(xss))) {
+                termPrint("  XSS reflejado codificado en «" + name + "» (HTTP " + r2[0] + ")", Color.rgb(215, 220, 230));
+                final String fText2b = "[INFO] Parámetro «" + fName + "» refleja XSS solo codificado (terminal) · HTTP " + r2[0];
+                final String fKey2b = "terminal|xss-enc|" + fName;
+                runOnUiThread(() -> addScanFindingKeyed(fKey2b, fText2b));
             } else termPrint("  XSS: sin reflejo en «" + name + "»" + (r2 == null ? " (sin respuesta)" : " (HTTP " + r2[0] + ")"), Color.rgb(215, 220, 230));
             String[] r3 = directProbe(urlWithParam(baseUrl, name, "' OR '1'='1"), ua);
             if (r3 != null && containsSqlError(r3[1].toLowerCase(java.util.Locale.ROOT))) {
                 termPrint("  SQLi: ERROR SQL en «" + name + "» (HTTP " + r3[0] + ")", Color.rgb(255, 120, 120));
-                runOnUiThread(() -> addScanFinding("[ALTO] Posible SQLi en «" + fName + "» (terminal, error de base de datos)"));
+                // v3.3 (B): error de base de datos es evidencia, no
+                // confirmación de explotación: MEDIO, no ALTO.
+                final String fText3 = "[MEDIO] Posible SQLi en «" + fName + "» (terminal, error de base de datos) · HTTP " + r3[0];
+                final String fKey3 = "terminal|sqli|" + fName;
+                runOnUiThread(() -> addScanFindingKeyed(fKey3, fText3));
             } else termPrint("  SQLi: sin error en «" + name + "»" + (r3 == null ? " (sin respuesta)" : " (HTTP " + r3[0] + ")"), Color.rgb(215, 220, 230));
             try { Thread.sleep(300); } catch (InterruptedException ignored) { }
         }
@@ -3761,7 +4153,29 @@ public class MainActivity extends Activity {
     private void exportRecords() {
         List<String> records = activePanel.equals("RED") ? networkRecords : consoleRecords;
         StringBuilder out = new StringBuilder("URL: ").append(webView.getUrl()).append("\n\n");
-        synchronized (records) { for (String record : records) out.append(record).append("\n\n"); }
+        synchronized (records) {
+            if (activePanel.equals("RED")) {
+                // v3.3 (D): el registro exportado colapsa los recursos
+                // estáticos igual que la vista, con contador por dominio.
+                java.util.LinkedHashMap<String, Integer> collapsedByHost = new java.util.LinkedHashMap<>();
+                int collapsed = 0;
+                for (String record : records) {
+                    if (isCollapsedNetworkEntry(record)) {
+                        collapsed++;
+                        String host = networkEntryHost(record);
+                        Integer n = collapsedByHost.get(host);
+                        collapsedByHost.put(host, (n == null ? 0 : n) + 1);
+                    } else out.append(record).append("\n\n");
+                }
+                if (collapsed > 0) {
+                    out.append("Recursos estáticos colapsados (no listados): ").append(collapsed).append("\n");
+                    for (java.util.Map.Entry<String, Integer> e : collapsedByHost.entrySet()) out.append("• ").append(e.getValue()).append(" recursos estáticos colapsados (").append(e.getKey()).append(")\n");
+                    out.append("\n");
+                }
+            } else {
+                for (String record : records) out.append(record).append("\n\n");
+            }
+        }
         Intent intent = new Intent(Intent.ACTION_SEND); intent.setType("text/plain"); intent.putExtra(Intent.EXTRA_SUBJECT, "Debug Browser - " + activePanel); intent.putExtra(Intent.EXTRA_TEXT, out.toString()); startActivity(Intent.createChooser(intent, "Exportar registros"));
     }
     private Button button(String text) { Button b=new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setBackgroundColor(Color.rgb(27, 42, 58)); b.setAllCaps(false); b.setPadding(0,0,0,0); return b; }
