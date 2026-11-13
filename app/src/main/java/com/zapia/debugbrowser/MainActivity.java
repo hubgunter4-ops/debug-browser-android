@@ -129,6 +129,7 @@ public class MainActivity extends Activity {
     // Repetidor y Decodificador estilo Burp (v1.9).
     private String repeaterMethod = "GET";
     private String repeaterUrl = "";
+    private java.util.ArrayList<String[]> repeaterParams = new java.util.ArrayList<>();
     private String repeaterHeaders = "";
     private String repeaterBody = "";
     private String repeaterResult;
@@ -1793,6 +1794,39 @@ public class MainActivity extends Activity {
         row.addView(methodInput, new LinearLayout.LayoutParams(dp(78), dp(40)));
         row.addView(urlInput, new LinearLayout.LayoutParams(0, dp(40), 1));
         panelContent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        addPanelText("Parámetros (se añaden a la URL al enviar; se llenan solos al tocar una petición del registro)", Color.WHITE);
+        for (int i = 0; i < repeaterParams.size(); i++) {
+            final int idx = i;
+            String[] p = repeaterParams.get(i);
+            LinearLayout prow = new LinearLayout(this);
+            prow.setOrientation(LinearLayout.HORIZONTAL);
+            EditText nameInput = paramEditText(p[0], "nombre");
+            nameInput.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+                public void onTextChanged(CharSequence s, int st, int before, int count) { repeaterParams.get(idx)[0] = s.toString(); }
+                public void afterTextChanged(android.text.Editable e) { }
+            });
+            EditText valueInput = paramEditText(p[1], "valor");
+            valueInput.addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+                public void onTextChanged(CharSequence s, int st, int before, int count) { repeaterParams.get(idx)[1] = s.toString(); }
+                public void afterTextChanged(android.text.Editable e) { }
+            });
+            Button del = new Button(this);
+            del.setText("✕");
+            del.setTextColor(Color.WHITE);
+            del.setTextSize(12);
+            del.setPadding(dp(4), dp(4), dp(4), dp(4));
+            del.setBackgroundColor(Color.rgb(43, 48, 58));
+            del.setOnClickListener(v -> { repeaterParams.remove(idx); renderNow(); });
+            prow.addView(nameInput, new LinearLayout.LayoutParams(0, dp(40), 1));
+            prow.addView(valueInput, new LinearLayout.LayoutParams(0, dp(40), 1));
+            prow.addView(del, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            panelContent.addView(prow, new LinearLayout.LayoutParams(-1, -2));
+        }
+        addPanelButton("Añadir parámetro", v -> { repeaterParams.add(new String[]{"", ""}); renderNow(); });
+        addPanelButton("Cargar parámetros de la URL", v -> loadParamsFromUrl());
+        addPanelButton("Ejecutar GET con estos parámetros", v -> { repeaterMethod = "GET"; sendRepeaterRequest(); });
         addPanelText("Cabeceras (una por línea, Nombre: valor)", Color.WHITE);
         EditText headersInput = panelEditText(repeaterHeaders, "Content-Type: application/json", 72);
         headersInput.addTextChangedListener(new android.text.TextWatcher() {
@@ -1812,7 +1846,7 @@ public class MainActivity extends Activity {
         addPanelButton("Probar con el payload XSS actual (parámetro q)", v -> repeaterTestWith(xssPayload.trim(), false));
         addPanelButton("Enviar el payload XSS actual como cuerpo", v -> repeaterTestWith(xssPayload.trim(), true));
         if (repeaterResult != null) addPanelText(repeaterResult, Color.rgb(215, 220, 230));
-        addPanelText("Peticiones recientes (registro de red)", Color.WHITE);
+        addPanelText("Peticiones recientes (registro de red) — toca una para ejecutarla en el Repetidor con sus parámetros", Color.WHITE);
         java.util.ArrayList<String[]> recent;
         synchronized (repeaterRecent) { recent = new java.util.ArrayList<>(repeaterRecent); }
         if (recent.isEmpty()) addPanelText("Aún no hay peticiones registradas. Carga una página y aparecerán aquí.", Color.LTGRAY);
@@ -1820,7 +1854,7 @@ public class MainActivity extends Activity {
             int start = Math.max(0, recent.size() - 8);
             for (int i = recent.size() - 1; i >= start; i--) {
                 final String[] req = recent.get(i);
-                addPanelButton(req[0] + "  " + shortUrl(req[1]), v -> { repeaterMethod = req[0]; repeaterUrl = req[1]; renderNow(); });
+                addPanelButton(req[0] + "  " + shortUrl(req[1]), v -> { loadRecentRequest(req[0], req[1]); sendRepeaterRequest(); });
             }
         }
         addPanelText("Decodificador", Color.WHITE);
@@ -1854,7 +1888,7 @@ public class MainActivity extends Activity {
         if (method.isEmpty()) method = "GET";
         if (rawUrl.isEmpty()) { Toast.makeText(this, "Escribe una URL", Toast.LENGTH_SHORT).show(); return; }
         if (repeaterSending) return;
-        String url = rawUrl.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*") ? rawUrl : "https://" + rawUrl;
+        String url = buildRepeaterUrl(rawUrl.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*") ? rawUrl : "https://" + rawUrl);
         repeaterSending = true;
         repeaterResult = "Enviando " + method + " " + shortUrl(url) + "…";
         renderNow();
@@ -2300,9 +2334,104 @@ public class MainActivity extends Activity {
             String base = repeaterUrl == null ? "" : repeaterUrl.trim();
             if (base.isEmpty()) { Toast.makeText(this, "Escribe una URL primero", Toast.LENGTH_SHORT).show(); return; }
             if (!base.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) base = "https://" + base;
-            repeaterUrl = Uri.parse(base).buildUpon().appendQueryParameter("q", value).build().toString();
+            int q = base.indexOf('?');
+            if (q >= 0) base = base.substring(0, q);
+            repeaterUrl = base;
+            repeaterParams.clear();
+            repeaterParams.add(new String[]{"q", value});
         }
         sendRepeaterRequest();
+    }
+
+    // Parámetros del Repetidor (v2.1). La URL queda en su campo sin
+    // consulta y los parámetros viven en filas editables nombre/valor;
+    // al enviar se reconstruye la URL con los parámetros codificados.
+    // Al tocar una petición del registro de red, su método y su URL se
+    // cargan, su consulta se parte en parámetros editables y la petición
+    // se ejecuta de inmediato.
+    private EditText paramEditText(String text, String hint) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.LTGRAY);
+        input.setHint(hint);
+        input.setTextSize(12);
+        input.setPadding(dp(8), dp(6), dp(8), dp(6));
+        input.setBackgroundColor(Color.rgb(43, 48, 58));
+        input.setText(text == null ? "" : text);
+        return input;
+    }
+
+    private String buildRepeaterUrl(String url) {
+        if (repeaterParams == null || repeaterParams.isEmpty()) return url;
+        int q = url.indexOf('?');
+        String base = q >= 0 ? url.substring(0, q) : url;
+        int h = base.indexOf('#');
+        if (h >= 0) base = base.substring(0, h);
+        StringBuilder out = new StringBuilder(base);
+        boolean first = true;
+        for (String[] p : repeaterParams) {
+            try {
+                out.append(first ? '?' : '&');
+                first = false;
+                out.append(java.net.URLEncoder.encode(p[0] == null ? "" : p[0], "UTF-8"));
+                out.append('=');
+                out.append(java.net.URLEncoder.encode(p[1] == null ? "" : p[1], "UTF-8"));
+            } catch (Exception ignored) { }
+        }
+        return out.toString();
+    }
+
+    private void loadRecentRequest(String method, String url) {
+        repeaterMethod = method;
+        repeaterParams.clear();
+        String full = url == null ? "" : url;
+        if (!full.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) full = "https://" + full;
+        int q = full.indexOf('?');
+        if (q >= 0) {
+            repeaterUrl = full.substring(0, q);
+            String query = full.substring(q + 1);
+            int h = query.indexOf('#');
+            if (h >= 0) query = query.substring(0, h);
+            for (String pair : query.split("&")) {
+                if (pair.isEmpty()) continue;
+                int eq = pair.indexOf('=');
+                try {
+                    String name = eq >= 0 ? java.net.URLDecoder.decode(pair.substring(0, eq), "UTF-8") : java.net.URLDecoder.decode(pair, "UTF-8");
+                    String value = eq >= 0 ? java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") : "";
+                    repeaterParams.add(new String[]{name, value});
+                } catch (Exception ignored) { }
+            }
+        } else {
+            repeaterUrl = full;
+        }
+    }
+
+    private void loadParamsFromUrl() {
+        String raw = repeaterUrl == null ? "" : repeaterUrl.trim();
+        if (raw.isEmpty()) { Toast.makeText(this, "Escribe una URL primero", Toast.LENGTH_SHORT).show(); return; }
+        if (!raw.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) raw = "https://" + raw;
+        repeaterParams.clear();
+        int q = raw.indexOf('?');
+        if (q >= 0) {
+            repeaterUrl = raw.substring(0, q);
+            String query = raw.substring(q + 1);
+            int h = query.indexOf('#');
+            if (h >= 0) query = query.substring(0, h);
+            for (String pair : query.split("&")) {
+                if (pair.isEmpty()) continue;
+                int eq = pair.indexOf('=');
+                try {
+                    String name = eq >= 0 ? java.net.URLDecoder.decode(pair.substring(0, eq), "UTF-8") : java.net.URLDecoder.decode(pair, "UTF-8");
+                    String value = eq >= 0 ? java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") : "";
+                    repeaterParams.add(new String[]{name, value});
+                } catch (Exception ignored) { }
+            }
+            Toast.makeText(this, repeaterParams.size() + " parámetro(s) cargado(s)", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "La URL no tiene parámetros", Toast.LENGTH_SHORT).show();
+        }
+        renderNow();
     }
 
     private void analyzeJsBundles() {
