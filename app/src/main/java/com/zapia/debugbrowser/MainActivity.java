@@ -225,7 +225,15 @@ public class MainActivity extends Activity {
     private int intruderBaselineStatus = -1;
     private int intruderBaselineLength = -1;
     private String intruderStatus;
-    private String intruderLastBody;
+    // Intruso v3.7: modos de ataque estilo Burp, puntos de la página
+    // cargada, segunda lista e hilos concurrentes.
+    private String intruderMode = "sniper";
+    private String intruderList2 = "sqli";
+    private String intruderCustom2 = "";
+    private java.util.HashSet<String> intruderPoints = new java.util.HashSet<>();
+    private int intruderThreads = 1;
+    private String tlsResults;
+    private boolean tlsChecking;
     // Mapa del sitio y tecnologías (v3.0, Recon).
     private boolean crawlRunning;
     private java.util.ArrayList<String[]> crawlResults = new java.util.ArrayList<>();
@@ -3034,6 +3042,14 @@ public class MainActivity extends Activity {
             addPanelButton("Ver localStorage y sessionStorage", v -> inspectStorage());
             addPanelButton("Borrar almacenamiento y cookies de este sitio", v -> clearSiteData());
         }
+        reconSection("TLS", "TLS y certificado · conexión directa");
+        if (reconExpanded.contains("TLS")) showTlsSection();
+    }
+
+    private void showTlsSection() {
+        addPanelText("Abre una conexión TCP/TLS directa con el servidor de la página actual (sin pasar por el WebView) y muestra la versión TLS, el cifrado y la cadena de certificados: sujeto, emisor, validez y huella SHA-256. No descifra el tráfico del WebView: eso exige un proxy con una CA instalada por el usuario (como el Burp de PC).", Color.LTGRAY);
+        addPanelButton(tlsChecking ? "Inspeccionando TLS…" : "Inspeccionar TLS de la página actual", v -> inspectTls());
+        if (tlsResults != null) addPanelText(tlsResults, Color.rgb(215, 220, 230));
     }
 
     private void showCrawlSection() {
@@ -3312,7 +3328,7 @@ public class MainActivity extends Activity {
 
     private void showIntruderPanel() {
         addPanelText("Intruso · fuzzing estilo Burp", NEON_BLUE_HEADING);
-        addPanelText("Ataca un parámetro de la URL con una lista de payloads, uno por uno, y compara cada respuesta con la original. Marca REFLEJADO si el cuerpo devuelve el payload, y errores de base de datos o de ruta si aparecen. La ejecución de JavaScript no se ve aquí (la petición directa no tiene motor JS): se confirma en el probador de la pestaña JS o en el escaneo.", Color.LTGRAY);
+        addPanelText("Ataca los parámetros GET de la página cargada con una o dos listas de payloads, en el modo que elijas, con varios hilos a la vez. Compara cada respuesta con la original: marca REFLEJADO si el cuerpo devuelve el payload, y errores de base de datos o de ruta si aparecen. La ejecución de JavaScript no se ve aquí (la petición directa no tiene motor JS): se confirma en el probador de la pestaña JS o en el escaneo.", Color.LTGRAY);
         addPanelText("Parámetro a atacar", Color.WHITE);
         EditText paramInput = paramEditText(intruderParam, "q");
         paramInput.addTextChangedListener(new android.text.TextWatcher() {
@@ -3321,6 +3337,25 @@ public class MainActivity extends Activity {
             public void afterTextChanged(android.text.Editable e) { }
         });
         panelContent.addView(paramInput, new LinearLayout.LayoutParams(-1, dp(40)));
+        addPanelText("Modo de ataque", Color.WHITE);
+        String[] modeKeys = {"sniper", "battering", "pitchfork", "cluster"};
+        String[] modeLabels = {"Sniper", "Battering ram", "Pitchfork", "Cluster bomb"};
+        for (int i = 0; i < modeKeys.length; i++) {
+            final String key = modeKeys[i];
+            addPanelButton((intruderMode.equals(key) ? "● " : "") + modeLabels[i], v -> { intruderMode = key; renderNow(); });
+        }
+        addPanelText(intruderModeDescription(intruderMode), Color.LTGRAY);
+        addPanelText("Puntos de inyección (parámetros GET de la página cargada)", Color.WHITE);
+        java.util.ArrayList<String> pagePoints = intruderPagePoints();
+        if (pagePoints.isEmpty()) {
+            addPanelText("Sin parámetros GET en la página cargada: escribe el parámetro arriba o carga una página con parámetros.", Color.LTGRAY);
+        } else {
+            for (String p : pagePoints) {
+                final String point = p;
+                addPanelButton((intruderPoints.contains(point) ? "● " : "") + point, v -> { if (intruderPoints.contains(point)) intruderPoints.remove(point); else intruderPoints.add(point); renderNow(); });
+            }
+            addPanelButton("Seleccionar todos", v -> { intruderPoints.addAll(pagePoints); renderNow(); });
+        }
         addPanelText("Lista de payloads", Color.WHITE);
         String[] listKeys = {"xss", "sqli", "traversal", "redirect", "custom"};
         String[] listLabels = {"XSS", "SQLi", "Path traversal", "Redirección abierta", "Personalizada"};
@@ -3336,6 +3371,28 @@ public class MainActivity extends Activity {
                 public void onTextChanged(CharSequence s, int st, int before, int count) { intruderCustom = s.toString(); }
                 public void afterTextChanged(android.text.Editable e) { }
             });
+        }
+        if (intruderMode.equals("pitchfork") || intruderMode.equals("cluster")) {
+            addPanelText("Lista 2 (segundo punto)", Color.WHITE);
+            for (int i = 0; i < listKeys.length; i++) {
+                final String key = listKeys[i];
+                addPanelButton((intruderList2.equals(key) ? "● " : "") + listLabels[i] + " (" + intruderPayloadsForList(key, intruderCustom2).size() + ")", v -> { intruderList2 = key; renderNow(); });
+            }
+            if (intruderList2.equals("custom")) {
+                addPanelText("Un payload por línea", Color.LTGRAY);
+                EditText customInput2 = panelEditText(intruderCustom2, "usuario1\nusuario2", 72);
+                customInput2.addTextChangedListener(new android.text.TextWatcher() {
+                    public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+                    public void onTextChanged(CharSequence s, int st, int before, int count) { intruderCustom2 = s.toString(); }
+                    public void afterTextChanged(android.text.Editable e) { }
+                });
+            }
+        }
+        addPanelText("Hilos concurrentes", Color.WHITE);
+        int[] threadOptions = {1, 2, 4};
+        for (int t : threadOptions) {
+            final int threads = t;
+            addPanelButton((intruderThreads == threads ? "● " : "") + threads + (threads == 1 ? " hilo" : " hilos"), v -> { intruderThreads = threads; renderNow(); });
         }
         addPanelText("Base: " + (repeaterMethod == null || repeaterMethod.trim().isEmpty() ? "GET" : repeaterMethod.trim()) + " " + shortUrl(intruderBaseUrl()), Color.LTGRAY);
         addPanelButton(intruderRunning ? "Detener ataque" : "Iniciar ataque", v -> { if (intruderRunning) intruderRunning = false; else runIntruder(); });
@@ -3354,6 +3411,10 @@ public class MainActivity extends Activity {
     }
 
     private java.util.ArrayList<String> intruderPayloads(String key) {
+        return intruderPayloadsForList(key, intruderCustom);
+    }
+
+    private java.util.ArrayList<String> intruderPayloadsForList(String key, String customText) {
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
         if (key.equals("xss")) {
             out.addAll(xssLibraryAlertPayloads());
@@ -3383,9 +3444,11 @@ public class MainActivity extends Activity {
             out.add("http://127.0.0.1");
             out.add("/\\example.com");
         } else if (key.equals("custom")) {
-            for (String line : intruderCustom.split("\n")) {
-                String t = line.trim();
-                if (!t.isEmpty()) out.add(t);
+            if (customText != null) {
+                for (String line : customText.split("\n")) {
+                    String t = line.trim();
+                    if (!t.isEmpty()) out.add(t);
+                }
             }
         }
         return out;
@@ -3398,7 +3461,7 @@ public class MainActivity extends Activity {
         return base;
     }
 
-    private String intruderRequestUrl(String baseUrl, String param, String payload) {
+    private String intruderRequestUrl(String baseUrl, java.util.Map<String, String> values) {
         int q = baseUrl.indexOf('?');
         String base = q >= 0 ? baseUrl.substring(0, q) : baseUrl;
         java.util.LinkedHashMap<String, String> params = new java.util.LinkedHashMap<>();
@@ -3415,7 +3478,7 @@ public class MainActivity extends Activity {
             }
         }
         for (String[] p : repeaterParams) params.put(p[0], p[1] == null ? "" : p[1]);
-        if (payload != null) params.put(param, payload);
+        if (values != null) params.putAll(values);
         StringBuilder out = new StringBuilder(base);
         boolean first = true;
         for (java.util.Map.Entry<String, String> e : params.entrySet()) {
@@ -3428,14 +3491,14 @@ public class MainActivity extends Activity {
         return out.toString();
     }
 
-    private int[] intruderSend(String baseUrl, String param, String payload) {
+    private String[] intruderSend(String baseUrl, java.util.Map<String, String> values) {
         long start = System.currentTimeMillis();
         int code = -1;
         int length = 0;
         String body = "";
         java.net.HttpURLConnection conn = null;
         try {
-            String url = payload == null ? buildRepeaterUrl(baseUrl) : intruderRequestUrl(baseUrl, param, payload);
+            String url = values == null ? buildRepeaterUrl(baseUrl) : intruderRequestUrl(baseUrl, values);
             String method = repeaterMethod == null || repeaterMethod.trim().isEmpty() ? "GET" : repeaterMethod.trim().toUpperCase(java.util.Locale.ROOT);
             conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
             conn.setConnectTimeout(8000);
@@ -3479,8 +3542,7 @@ public class MainActivity extends Activity {
                 body = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
             }
         } catch (Exception ignored) { } finally { if (conn != null) conn.disconnect(); }
-        intruderLastBody = body;
-        return new int[]{code, length, (int) (System.currentTimeMillis() - start)};
+        return new String[]{String.valueOf(code), String.valueOf(length), String.valueOf((int) (System.currentTimeMillis() - start)), body};
     }
 
     private String shortPayload(String p) {
@@ -3495,67 +3557,146 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private void runIntruder() {
-        String param = intruderParam == null ? "" : intruderParam.trim();
-        if (param.isEmpty()) {
-            if (!repeaterParams.isEmpty()) param = repeaterParams.get(0)[0];
-            else { Toast.makeText(this, "Escribe el parámetro a atacar", Toast.LENGTH_SHORT).show(); return; }
+    private static final class IntruderAttack {
+        final int index;
+        final java.util.LinkedHashMap<String, String> values;
+        final String label;
+        IntruderAttack(int index, java.util.LinkedHashMap<String, String> values, String label) {
+            this.index = index;
+            this.values = values;
+            this.label = label;
         }
-        final String targetParam = param;
-        java.util.ArrayList<String> payloads = intruderPayloads(intruderList);
-        if (payloads.isEmpty()) { Toast.makeText(this, "La lista de payloads está vacía", Toast.LENGTH_SHORT).show(); return; }
-        if (payloads.size() > 100) payloads = new java.util.ArrayList<>(payloads.subList(0, 100));
+    }
+
+    private String intruderModeLabel() {
+        switch (intruderMode) {
+            case "battering": return "Battering ram";
+            case "pitchfork": return "Pitchfork";
+            case "cluster": return "Cluster bomb";
+            default: return "Sniper";
+        }
+    }
+
+    private String intruderModeDescription(String mode) {
+        switch (mode) {
+            case "battering": return "Battering ram: el mismo valor de la lista en todos los puntos a la vez, una petición por valor.";
+            case "pitchfork": return "Pitchfork: una lista por punto, en paralelo por índice (útil para pares usuario/contraseña). Se detiene en la lista más corta.";
+            case "cluster": return "Cluster bomb: todas las combinaciones entre la lista 1 (puntos impares) y la lista 2 (puntos pares). Máx. 100 peticiones.";
+            default: return "Sniper: una lista de valores en un único punto a la vez; con varios puntos, recorre la lista en cada uno.";
+        }
+    }
+
+    // Puntos de inyección de la página cargada: parámetros GET de la URL
+    // actual más los descubiertos por la cobertura, en orden.
+    private java.util.ArrayList<String> intruderPagePoints() {
+        java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>();
+        String pageUrl = webView.getUrl();
+        if (pageUrl != null) {
+            try { all.addAll(Uri.parse(pageUrl).getQueryParameterNames()); } catch (Exception ignored) { }
+        }
+        for (String p : coverageGetParams) all.add(p);
+        String single = intruderParam == null ? "" : intruderParam.trim();
+        if (!single.isEmpty()) all.add(single);
+        return new java.util.ArrayList<>(all);
+    }
+
+    private java.util.ArrayList<String> intruderSelectedPoints() {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (String p : intruderPagePoints()) if (intruderPoints.contains(p)) out.add(p);
+        if (out.isEmpty()) {
+            String single = intruderParam == null ? "" : intruderParam.trim();
+            if (single.isEmpty() && !repeaterParams.isEmpty()) single = repeaterParams.get(0)[0];
+            if (!single.isEmpty()) out.add(single);
+        }
+        return out;
+    }
+
+    private java.util.ArrayList<IntruderAttack> buildIntruderPlan(java.util.ArrayList<String> points, java.util.ArrayList<String> list1, java.util.ArrayList<String> list2) {
+        java.util.ArrayList<IntruderAttack> plan = new java.util.ArrayList<>();
+        int idx = 1;
+        if (intruderMode.equals("battering")) {
+            for (String v : list1) {
+                java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+                for (String p : points) m.put(p, v);
+                plan.add(new IntruderAttack(idx++, m, "«" + shortPayload(v) + "» en " + points.size() + " punto(s)"));
+            }
+        } else if (intruderMode.equals("pitchfork")) {
+            int n = Math.min(list1.size(), list2.size());
+            for (int i = 0; i < n; i++) {
+                java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+                for (int j = 0; j < points.size(); j++) m.put(points.get(j), (j % 2 == 0) ? list1.get(i) : list2.get(i));
+                plan.add(new IntruderAttack(idx++, m, "par " + (i + 1) + ": «" + shortPayload(list1.get(i)) + "» / «" + shortPayload(list2.get(i)) + "»"));
+            }
+        } else if (intruderMode.equals("cluster")) {
+            for (String v1 : list1) {
+                for (String v2 : list2) {
+                    java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+                    for (int j = 0; j < points.size(); j++) m.put(points.get(j), (j % 2 == 0) ? v1 : v2);
+                    plan.add(new IntruderAttack(idx++, m, "«" + shortPayload(v1) + "» × «" + shortPayload(v2) + "»"));
+                }
+            }
+        } else {
+            for (String p : points) {
+                for (String v : list1) {
+                    java.util.LinkedHashMap<String, String> m = new java.util.LinkedHashMap<>();
+                    m.put(p, v);
+                    plan.add(new IntruderAttack(idx++, m, "«" + p + "» = «" + shortPayload(v) + "»"));
+                }
+            }
+        }
+        return plan;
+    }
+
+    private void runIntruder() {
+        java.util.ArrayList<String> points = intruderSelectedPoints();
+        if (points.isEmpty()) { Toast.makeText(this, "Escribe el parámetro a atacar", Toast.LENGTH_SHORT).show(); return; }
+        java.util.ArrayList<String> list1 = intruderPayloads(intruderList);
+        if (list1.isEmpty()) { Toast.makeText(this, "La lista de payloads está vacía", Toast.LENGTH_SHORT).show(); return; }
+        java.util.ArrayList<String> list2 = intruderPayloadsForList(intruderList2, intruderCustom2);
+        if ((intruderMode.equals("pitchfork") || intruderMode.equals("cluster")) && list2.isEmpty()) { Toast.makeText(this, "La lista 2 está vacía", Toast.LENGTH_SHORT).show(); return; }
+        java.util.ArrayList<IntruderAttack> plan = buildIntruderPlan(points, list1, list2);
+        if (plan.isEmpty()) { Toast.makeText(this, "El plan de ataque está vacío", Toast.LENGTH_SHORT).show(); return; }
+        boolean trimmed = false;
+        if (plan.size() > 100) { plan = new java.util.ArrayList<>(plan.subList(0, 100)); trimmed = true; }
         intruderRunning = true;
         intruderResults.clear();
         intruderFindings.clear();
         intruderBaselineStatus = -1;
         intruderBaselineLength = -1;
-        intruderStatus = "Atacando «" + targetParam + "» con " + payloads.size() + " payloads…";
+        intruderStatus = "Atacando (" + intruderModeLabel() + ") " + points.size() + " punto(s) · " + plan.size() + " peticiones" + (trimmed ? " (plan recortado a 100)" : "") + " · " + intruderThreads + (intruderThreads == 1 ? " hilo" : " hilos") + "…";
         renderNow();
-        final java.util.ArrayList<String> fPayloads = payloads;
+        final java.util.ArrayList<IntruderAttack> fPlan = plan;
         final String base = intruderBaseUrl();
         intruderUa = webView.getSettings().getUserAgentString();
+        final int fThreads = intruderThreads;
+        final int fTotal = plan.size();
+        final int fPoints = points.size();
         new Thread(() -> {
-            int[] baseRes = intruderSend(base, targetParam, null);
-            termPrint("$ intruso «" + targetParam + "» · " + fPayloads.size() + " payloads → " + shortUrl(base), NEON_BLUE);
-            intruderBaselineStatus = baseRes[0];
-            intruderBaselineLength = baseRes[1];
+            String[] baseRes = intruderSend(base, null);
+            int baseCode;
+            try { baseCode = Integer.parseInt(baseRes[0]); } catch (Exception e) { baseCode = -1; }
+            int baseLen;
+            try { baseLen = Integer.parseInt(baseRes[1]); } catch (Exception e) { baseLen = -1; }
+            intruderBaselineStatus = baseCode;
+            intruderBaselineLength = baseLen;
+            termPrint("$ intruso (" + intruderMode + ") " + fPoints + " punto(s) · " + fTotal + " peticiones · " + fThreads + " hilos → " + shortUrl(base), NEON_BLUE);
             runOnUiThread(() -> { if (activePanel.equals("REPETIDOR")) renderNow(); });
-            for (int i = 0; i < fPayloads.size() && intruderRunning; i++) {
-                String payload = fPayloads.get(i);
-                int[] res = intruderSend(base, targetParam, payload);
-                String body = intruderLastBody == null ? "" : intruderLastBody;
-                String lower = body.toLowerCase(java.util.Locale.ROOT);
-                java.util.ArrayList<String> flags = new java.util.ArrayList<>();
-                if (body.contains(payload) || body.contains(Uri.encode(payload))) flags.add("REFLEJADO");
-                if (containsSqlError(lower)) flags.add("ERROR SQL");
-                if (lower.contains("root:") && lower.contains("/bin/bash")) flags.add("TRAVERSAL");
-                if (res[0] != intruderBaselineStatus || res[1] != intruderBaselineLength) flags.add("≠ base");
-                final String row = (i + 1) + ". " + (flags.isEmpty() ? "" : ("[" + String.join(" ", flags) + "] ")) + shortPayload(payload) + " → HTTP " + res[0] + " · " + res[1] + " B · " + res[2] + " ms";
-                termPrint("$ fuzz " + row, flags.isEmpty() ? Color.rgb(215, 220, 230) : Color.rgb(255, 205, 100));
-                final int fi = i;
-                runOnUiThread(() -> {
-                    intruderResults.add(new String[]{row});
-                    intruderStatus = "Atacando " + (fi + 1) + "/" + fPayloads.size() + "…";
-                    if (activePanel.equals("REPETIDOR")) renderNow();
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(fThreads);
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(fPlan.size());
+            java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger(0);
+            for (IntruderAttack a : fPlan) {
+                final IntruderAttack attack = a;
+                pool.execute(() -> {
+                    try {
+                        if (intruderRunning) intruderAttackOnce(base, attack, fTotal, done);
+                    } finally {
+                        latch.countDown();
+                    }
+                    try { Thread.sleep(300); } catch (InterruptedException ignored) { }
                 });
-                if (flags.contains("REFLEJADO") || flags.contains("ERROR SQL") || flags.contains("TRAVERSAL")) {
-                    // v3.4: alinea el Intruso con la regla de evidencia de
-                    // v3.3. Un reflejo solo nunca es [ALTO]: sin codificar
-                    // es [MEDIO], solo codificado es [INFO]. Un error SQL
-                    // o contenido de ruta es evidencia, no ejecución: [MEDIO].
-                    final boolean rawReflected = body.contains(payload);
-                    final String sev;
-                    final String what;
-                    if (flags.contains("TRAVERSAL")) { sev = "[MEDIO]"; what = "devuelve contenido de ruta"; }
-                    else if (flags.contains("ERROR SQL")) { sev = "[MEDIO]"; what = "devuelve error de base de datos"; }
-                    else if (rawReflected) { sev = "[MEDIO]"; what = "refleja el payload sin codificar"; }
-                    else { sev = "[INFO]"; what = "refleja el payload solo codificado"; }
-                    final String finding = sev + " Intruso: el parámetro «" + targetParam + "» " + what + " con «" + shortPayload(payload) + "»";
-                    runOnUiThread(() -> intruderFindings.add(finding));
-                }
-                try { Thread.sleep(300); } catch (InterruptedException ignored) { }
             }
+            pool.shutdown();
+            try { latch.await(); } catch (InterruptedException ignored) { }
             intruderRunning = false;
             runOnUiThread(() -> {
                 intruderStatus = "Ataque terminado: " + intruderResults.size() + " peticiones, " + intruderFindings.size() + " hallazgos.";
@@ -3563,6 +3704,52 @@ public class MainActivity extends Activity {
                 if (activePanel.equals("REPETIDOR")) renderNow();
             });
         }).start();
+    }
+
+    private void intruderAttackOnce(String base, IntruderAttack attack, int total, java.util.concurrent.atomic.AtomicInteger done) {
+        String[] res = intruderSend(base, attack.values);
+        int code, length, ms;
+        try { code = Integer.parseInt(res[0]); } catch (Exception e) { code = -1; }
+        try { length = Integer.parseInt(res[1]); } catch (Exception e) { length = -1; }
+        try { ms = Integer.parseInt(res[2]); } catch (Exception e) { ms = -1; }
+        String body = res[3] == null ? "" : res[3];
+        String lower = body.toLowerCase(java.util.Locale.ROOT);
+        java.util.ArrayList<String> flags = new java.util.ArrayList<>();
+        boolean rawReflected = false;
+        for (String v : attack.values.values()) {
+            if (body.contains(v)) { flags.add("REFLEJADO"); rawReflected = true; break; }
+        }
+        if (!rawReflected) {
+            for (String v : attack.values.values()) {
+                if (body.contains(Uri.encode(v))) { flags.add("REFLEJADO"); break; }
+            }
+        }
+        if (containsSqlError(lower)) flags.add("ERROR SQL");
+        if (lower.contains("root:") && lower.contains("/bin/bash")) flags.add("TRAVERSAL");
+        if (code != intruderBaselineStatus || length != intruderBaselineLength) flags.add("≠ base");
+        final String row = attack.index + ". " + (flags.isEmpty() ? "" : ("[" + String.join(" ", flags) + "] ")) + attack.label + " → HTTP " + code + " · " + length + " B · " + ms + " ms";
+        termPrint("$ fuzz " + row, flags.isEmpty() ? Color.rgb(215, 220, 230) : Color.rgb(255, 205, 100));
+        final int n = done.incrementAndGet();
+        runOnUiThread(() -> {
+            synchronized (intruderResults) { intruderResults.add(new String[]{row}); }
+            intruderStatus = "Atacando " + n + "/" + total + "…";
+            if (activePanel.equals("REPETIDOR")) renderNow();
+        });
+        if (flags.contains("REFLEJADO") || flags.contains("ERROR SQL") || flags.contains("TRAVERSAL")) {
+            // v3.4: alinea el Intruso con la regla de evidencia de
+            // v3.3. Un reflejo solo nunca es [ALTO]: sin codificar
+            // es [MEDIO], solo codificado es [INFO]. Un error SQL
+            // o contenido de ruta es evidencia, no ejecución: [MEDIO].
+            final boolean fRaw = rawReflected;
+            final String sev;
+            final String what;
+            if (flags.contains("TRAVERSAL")) { sev = "[MEDIO]"; what = "devuelve contenido de ruta"; }
+            else if (flags.contains("ERROR SQL")) { sev = "[MEDIO]"; what = "devuelve error de base de datos"; }
+            else if (fRaw) { sev = "[MEDIO]"; what = "refleja el payload sin codificar"; }
+            else { sev = "[INFO]"; what = "refleja el payload solo codificado"; }
+            final String finding = sev + " Intruso (" + intruderMode + "): " + attack.label + " " + what;
+            runOnUiThread(() -> intruderFindings.add(finding));
+        }
     }
 
     private void runScanProbes(String kind) {
@@ -3913,7 +4100,15 @@ public class MainActivity extends Activity {
         long deadline = System.currentTimeMillis() + 30000;
         while (System.currentTimeMillis() < deadline) {
             try { Thread.sleep(300); } catch (InterruptedException ignored) { return; }
-            boolean done = which == 0 ? !techAnalyzing : which == 1 ? !cspAnalyzing : which == 2 ? !wafChecking : which == 3 ? !dnsResolving : !crawlRunning;
+            boolean done;
+            switch (which) {
+                case 0: done = !techAnalyzing; break;
+                case 1: done = !cspAnalyzing; break;
+                case 2: done = !wafChecking; break;
+                case 3: done = !dnsResolving; break;
+                case 4: done = !crawlRunning; break;
+                default: done = !tlsChecking; break;
+            }
             if (done) return;
         }
     }
@@ -4768,7 +4963,7 @@ public class MainActivity extends Activity {
         if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
         if (terminalRunning) return;
         terminalRunning = true;
-        termPrint("$ recon --dns --mapa --tecnologias", NEON_BLUE);
+        termPrint("$ recon --dns --mapa --tecnologias --tls", NEON_BLUE);
         renderNow();
         new Thread(() -> {
             runOnUiThread(() -> resolveDns());
@@ -4777,6 +4972,8 @@ public class MainActivity extends Activity {
             waitTerminalFlag(4);
             runOnUiThread(() -> detectTech());
             waitTerminalFlag(0);
+            runOnUiThread(() -> inspectTls());
+            waitTerminalFlag(5);
             runOnUiThread(() -> {
                 terminalRunning = false;
                 termPrint("$ recon terminado", Color.rgb(105, 205, 150));
@@ -4809,6 +5006,78 @@ public class MainActivity extends Activity {
             if (l.isEmpty()) continue;
             termPrint("  " + oneLine(l), Color.rgb(215, 220, 230));
             printed++;
+        }
+    }
+
+    // TLS y certificado (v3.7): conexión TCP/TLS directa con el servidor
+    // de la página actual. Muestra versión TLS, cifrado y cadena de
+    // certificados. No descifra el tráfico del WebView: para eso haría
+    // falta un proxy MITM con una CA instalada por el usuario.
+    private void inspectTls() {
+        String url = webView.getUrl();
+        if (url == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        if (tlsChecking) return;
+        tlsChecking = true;
+        tlsResults = "Conectando TLS a " + shortUrl(url) + "…";
+        termPrint("$ tls " + shortUrl(url), NEON_BLUE);
+        renderNow();
+        final String target = url;
+        new Thread(() -> {
+            String result;
+            try {
+                java.net.URL u = new java.net.URL(target);
+                if (!"https".equalsIgnoreCase(u.getProtocol())) {
+                    result = "La página actual es HTTP (sin TLS). Carga una página HTTPS para inspeccionar su certificado.";
+                } else {
+                    String host = u.getHost();
+                    int port = u.getPort() > 0 ? u.getPort() : 443;
+                    javax.net.ssl.SSLSocketFactory factory = (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
+                    javax.net.ssl.SSLSocket socket = (javax.net.ssl.SSLSocket) factory.createSocket(host, port);
+                    try {
+                        socket.setSoTimeout(8000);
+                        socket.startHandshake();
+                        javax.net.ssl.SSLSession session = socket.getSession();
+                        StringBuilder out = new StringBuilder();
+                        out.append("TLS ").append(session.getProtocol()).append(" · ").append(session.getCipherSuite()).append("\n");
+                        java.security.cert.Certificate[] chain = session.getPeerCertificates();
+                        for (int i = 0; i < chain.length; i++) {
+                            java.security.cert.X509Certificate cert = (java.security.cert.X509Certificate) chain[i];
+                            out.append(i == 0 ? "Certificado del servidor:\n" : "Intermedio " + i + ":\n");
+                            out.append("• Sujeto: ").append(cert.getSubjectX500Principal().getName()).append("\n");
+                            out.append("• Emisor: ").append(cert.getIssuerX500Principal().getName()).append("\n");
+                            out.append("• Válido: ").append(cert.getNotBefore()).append(" → ").append(cert.getNotAfter()).append("\n");
+                            out.append("• Serie: ").append(cert.getSerialNumber().toString(16)).append("\n");
+                            out.append("• Huella SHA-256: ").append(sha256Hex(cert.getEncoded())).append("\n");
+                        }
+                        result = out.toString();
+                    } finally {
+                        try { socket.close(); } catch (Exception ignored) { }
+                    }
+                }
+            } catch (Exception e) {
+                result = "No se pudo inspeccionar TLS: " + e.getMessage();
+            }
+            final String fResult = result;
+            runOnUiThread(() -> {
+                tlsChecking = false;
+                tlsResults = fResult;
+                termPrint("→ " + oneLine(fResult.split("\n")[0]), fResult.startsWith("TLS ") ? Color.rgb(105, 205, 150) : Color.rgb(255, 120, 120));
+                if (activePanel.equals("RECON")) renderNow();
+            });
+        }).start();
+    }
+
+    private String sha256Hex(byte[] data) {
+        try {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(data);
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < hash.length; i++) {
+                if (i > 0) out.append(':');
+                out.append(String.format(java.util.Locale.US, "%02X", hash[i] & 0xff));
+            }
+            return out.toString();
+        } catch (Exception e) {
+            return "?";
         }
     }
 
