@@ -241,6 +241,14 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.rgb(20, 23, 29));
+        // Android 15+ (targetSdk 35) impone edge-to-edge: sin esto la barra
+        // superior (‹ › URL Ir) queda dibujada bajo la barra de estado y no
+        // se puede tocar ni leer. Se aplica el inset de las barras del
+        // sistema como padding del raíz, arriba y abajo.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(v.getPaddingLeft(), insets.getSystemWindowInsetTop(), v.getPaddingRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
         LinearLayout bar = new LinearLayout(this); bar.setGravity(Gravity.CENTER_VERTICAL); bar.setPadding(dp(4), dp(4), dp(4), dp(4));
         Button back = button("‹"); back.setOnClickListener(v -> { if (webView.canGoBack()) webView.goBack(); });
         Button forward = button("›"); forward.setOnClickListener(v -> { if (webView.canGoForward()) webView.goForward(); });
@@ -270,7 +278,7 @@ public class MainActivity extends Activity {
         Button clear = button("Borrar"); clear.setTextSize(11); clear.setOnClickListener(v -> clearRecords());
         Button export = button("Exportar"); export.setTextSize(11); export.setOnClickListener(v -> exportRecords());
         actions.addView(clear, new LinearLayout.LayoutParams(dp(72), dp(34))); actions.addView(export, new LinearLayout.LayoutParams(dp(80), dp(34))); panel.addView(actions);
-        root.addView(panel); setContentView(root); renderNow();
+        root.addView(panel); setContentView(root); root.requestApplyInsets(); renderNow();
     }
 
     private void addTool(LinearLayout row, String key, String label) {
