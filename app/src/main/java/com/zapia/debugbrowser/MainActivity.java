@@ -136,6 +136,19 @@ public class MainActivity extends Activity {
     private java.util.ArrayList<String[]> repeaterRecent = new java.util.ArrayList<>();
     private String decoderInput = "";
     private String decoderOutput;
+    // Escaneo automático y autollenado (v2.0).
+    private boolean scanRunning;
+    private boolean scanAwaitingDiscover;
+    private java.util.ArrayList<String> scanSteps = new java.util.ArrayList<>();
+    private int scanStepIndex;
+    private int scanStepId;
+    private int scanCurrentId;
+    private String scanStatus;
+    private java.util.ArrayList<String> scanFindings = new java.util.ArrayList<>();
+    private int scanReflected;
+    private int scanVuln;
+    private java.util.LinkedHashMap<String, String> coverageContexts = new java.util.LinkedHashMap<>();
+    private String autofillResults;
     private String xssPayload = "<img src=x onerror=alert('XSS')>";
     private String xssTestResult;
     private String xssAlertText;
@@ -193,6 +206,7 @@ public class MainActivity extends Activity {
                         coveragePendingKind = null;
                         if ("waf".equals(kind)) completeWafCheck(pending);
                         else if ("probe".equals(kind)) analyzeProbeChars(pending);
+                        else if ("scanpayload".equals(kind)) completeScanPayload(pending);
                         else completeCanarySearch(pending);
                     }, 1200);
                 }
@@ -948,11 +962,15 @@ public class MainActivity extends Activity {
     // página (origen + ruta) y se limpia al navegar a otra página.
     private void showOwaspPanel() {
         addPanelText("OWASP · pruebas XSS", Color.rgb(105, 205, 255));
-        addPanelText("Canarios, cobertura, caracteres críticos, WAF, CSP y cookies. Toca cada sección para desplegarla.", Color.LTGRAY);
+        addPanelText("Escaneo automático, cobertura, canarios, autollenado, caracteres críticos, WAF, CSP y cookies. Toca cada sección para desplegarla.", Color.LTGRAY);
+        owaspSection("SCAN", "Escaneo automático");
+        if (owaspExpanded.contains("SCAN")) showScanSection();
         owaspSection("COV", "Cobertura de entradas, sumideros y contextos");
         if (owaspExpanded.contains("COV")) showCoverageSection();
         owaspSection("CAN", "Canario · puntos de reflejo");
         if (owaspExpanded.contains("CAN")) showCanarySection();
+        owaspSection("AUTO", "Autollenado de formularios");
+        if (owaspExpanded.contains("AUTO")) showAutofillSection();
         owaspSection("CHR", "Caracteres críticos");
         if (owaspExpanded.contains("CHR")) showProbeSection();
         owaspSection("WAF", "Filtros y WAF");
@@ -1178,6 +1196,11 @@ public class MainActivity extends Activity {
             coverageDiscovering = false;
             coverageInputsJson = unquote(value);
             parseCoverageInputs(coverageInputsJson);
+            if (scanRunning && scanAwaitingDiscover) {
+                scanAwaitingDiscover = false;
+                buildScanCanarySteps();
+                advanceScanForStep(scanCurrentId);
+            }
             if (activePanel.equals("OWASP")) renderNow();
         });
     }
@@ -1276,6 +1299,7 @@ public class MainActivity extends Activity {
                 int n = 0;
                 try { n = Integer.parseInt(unquote(value)); } catch (Exception ignored) { }
                 coverageResults.put(key, n > 0 ? "valor insertado en " + n + " bloque(s) JSON" : "campo no encontrado en bloques JSON");
+                if (scanRunning) advanceScanForStep(scanCurrentId);
                 if (activePanel.equals("OWASP")) renderNow();
             });
         }
@@ -1431,6 +1455,7 @@ public class MainActivity extends Activity {
                         canaryContextCounts.put(ctx, (total == null ? 0 : total) + 1);
                     }
                 }
+                if (canarySearchTarget != null && !byCtx.isEmpty()) coverageContexts.put(canarySearchTarget, byCtx.keySet().iterator().next());
                 boolean first = true;
                 for (java.util.Map.Entry<String, Integer> e : byCtx.entrySet()) {
                     if (!first) out.append(", ");
@@ -1455,6 +1480,10 @@ public class MainActivity extends Activity {
         else coverageResults.put(target, result.split("\n")[0]);
         if (target != null && coveragePendingPageKey != null && pageCoverageKey() != null && !pageCoverageKey().equals(coveragePendingPageKey)) clearCoverageState();
         coveragePendingPageKey = null;
+        if (scanRunning && target != null) {
+            if (result.startsWith("Canario encontrado")) { scanReflected++; addScanFinding("[MEDIO] Dato reflejado en " + target); }
+            advanceScanForStep(scanCurrentId);
+        }
         if (activePanel.equals("OWASP")) renderNow();
     }
 
@@ -1515,6 +1544,10 @@ public class MainActivity extends Activity {
         probeResults = result;
         if (pendingKey != null) coverageResults.put(pendingKey, result.split("\n")[0]);
         coveragePendingPageKey = null;
+        if (scanRunning) {
+            if (result.contains(": intacto")) addScanFinding("[MEDIO] Caracteres críticos regresan intactos (ver Caracteres)");
+            advanceScanForStep(scanCurrentId);
+        }
         if (activePanel.equals("OWASP")) renderNow();
     }
 
@@ -1557,6 +1590,10 @@ public class MainActivity extends Activity {
         wafResults = result;
         coverageResults.put(key, result);
         coveragePendingPageKey = null;
+        if (scanRunning) {
+            addScanFinding((lastHttpErrorSeq > wafErrSeq && lastHttpErrorCode == 403) ? "[INFO] WAF activo (403 al enviar <script>)" : "[INFO] Sin bloqueo WAF detectado");
+            advanceScanForStep(scanCurrentId);
+        }
         if (activePanel.equals("OWASP")) renderNow();
     }
 
@@ -1618,6 +1655,11 @@ public class MainActivity extends Activity {
                 cspAnalyzing = false;
                 cspResults = buildCspResult(cspFinal, cspRoFinal, errorFinal);
                 cookieResults = buildCookieResult(cookiesFinal, errorFinal);
+                if (scanRunning) {
+                    if (cspResults != null && (cspResults.contains("Sin CSP") || cspResults.contains("unsafe-inline") || cspResults.contains("unsafe-eval"))) addScanFinding("[MEDIO] CSP débil o ausente (ver sección CSP)");
+                    if (cookieResults != null && cookieResults.contains("HttpOnly: NO")) addScanFinding("[MEDIO] Hay cookies sin HttpOnly (ver sección Cookies)");
+                    advanceScanForStep(scanCurrentId);
+                }
                 if (activePanel.equals("OWASP")) renderNow();
             });
         }).start();
@@ -1766,6 +1808,9 @@ public class MainActivity extends Activity {
             public void afterTextChanged(android.text.Editable e) { }
         });
         addPanelButton(repeaterSending ? "Enviando…" : "Enviar petición", v -> sendRepeaterRequest());
+        addPanelButton("Probar con el canario (parámetro q)", v -> repeaterTestWith(canaryToken.trim(), false));
+        addPanelButton("Probar con el payload XSS actual (parámetro q)", v -> repeaterTestWith(xssPayload.trim(), false));
+        addPanelButton("Enviar el payload XSS actual como cuerpo", v -> repeaterTestWith(xssPayload.trim(), true));
         if (repeaterResult != null) addPanelText(repeaterResult, Color.rgb(215, 220, 230));
         addPanelText("Peticiones recientes (registro de red)", Color.WHITE);
         java.util.ArrayList<String[]> recent;
@@ -1945,6 +1990,319 @@ public class MainActivity extends Activity {
         byte[] b = new byte[t.length() / 2];
         for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(t.substring(i * 2, i * 2 + 2), 16);
         return new String(b, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    // Escaneo automático y autollenado (v2.0). El escaneo encadena los
+    // pasos que antes se hacían a mano: descubrir entradas, enviar el
+    // canario a cada una (máx. 8), probar payloads en las que reflejan
+    // (máx. 4, según el contexto detectado), sondear caracteres, revisar
+    // CSP y cookies, y probar el WAF. Cada paso se completa con los mismos
+    // callbacks de las pruebas manuales; si un paso no responde en 12 s,
+    // un vigilante lo salta y sigue con el siguiente. El autollenado
+    // rellena los formularios de la página con el canario o con datos de
+    // prueba según el tipo de campo, sin escribir a mano.
+    private void showScanSection() {
+        addPanelText("Un toque ejecuta toda la secuencia: descubrir entradas, enviar el canario a cada una, probar payloads en las que reflejan, sondear caracteres, revisar CSP y cookies, y probar el WAF. Al final muestra los hallazgos con severidad.", Color.LTGRAY);
+        addPanelButton(scanRunning ? "Detener escaneo" : "Iniciar escaneo automático", v -> { if (scanRunning) stopScan(); else startScan(); });
+        if (scanStatus != null) addPanelText(scanStatus, Color.WHITE);
+        if (!scanFindings.isEmpty()) {
+            StringBuilder out = new StringBuilder("Hallazgos:\n");
+            for (String f : scanFindings) out.append("• ").append(f).append("\n");
+            addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        }
+    }
+
+    private void startScan() {
+        if (scanRunning) return;
+        if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        scanRunning = true;
+        scanAwaitingDiscover = true;
+        scanFindings.clear();
+        scanSteps.clear();
+        scanStepIndex = 0;
+        scanStepId = 0;
+        scanReflected = 0;
+        scanVuln = 0;
+        scanSteps.add("discover");
+        scanStatus = "Escaneo iniciado…";
+        renderNow();
+        runNextScanStep();
+    }
+
+    private void stopScan() {
+        scanRunning = false;
+        coveragePendingTest = null;
+        coveragePendingKind = null;
+        xssTestActive = false;
+        scanStatus = "Escaneo detenido por el usuario en el paso " + scanStepIndex + "/" + scanSteps.size() + ".";
+        if (activePanel.equals("OWASP")) renderNow();
+    }
+
+    private void addScanFinding(String finding) {
+        if (scanFindings.size() >= 20) return;
+        scanFindings.add(finding);
+    }
+
+    private void advanceScanForStep(int stepId) {
+        if (!scanRunning) return;
+        if (stepId != scanCurrentId) return;
+        runNextScanStep();
+    }
+
+    private void armScanWatchdog() {
+        final int id = scanCurrentId;
+        webView.postDelayed(() -> {
+            if (scanRunning && scanCurrentId == id) {
+                scanStatus = "Paso sin respuesta tras 12 s, continuando…";
+                runNextScanStep();
+            }
+        }, 12000);
+    }
+
+    private void runNextScanStep() {
+        if (!scanRunning) return;
+        while (scanStepIndex < scanSteps.size()) {
+            String step = scanSteps.get(scanStepIndex++);
+            scanStepId++;
+            scanCurrentId = scanStepId;
+            scanStatus = "Paso " + scanStepIndex + "/" + scanSteps.size() + ": " + scanStepLabel(step);
+            if (step.equals("discover")) {
+                if (coverageInputsJson != null) { buildScanCanarySteps(); continue; }
+                armScanWatchdog();
+                discoverEntryPoints();
+                if (activePanel.equals("OWASP")) renderNow();
+                return;
+            }
+            if (step.equals("build-payload-steps")) { buildScanPayloadSteps(); continue; }
+            if (step.equals("probe")) { armScanWatchdog(); sendProbeViaUrl(); if (activePanel.equals("OWASP")) renderNow(); return; }
+            if (step.equals("headers")) { armScanWatchdog(); analyzeHeaders(); if (activePanel.equals("OWASP")) renderNow(); return; }
+            if (step.equals("waf")) { armScanWatchdog(); testWaf(); if (activePanel.equals("OWASP")) renderNow(); return; }
+            if (step.startsWith("canary:")) { armScanWatchdog(); testEntryPoint(step.substring(7)); if (activePanel.equals("OWASP")) renderNow(); return; }
+            if (step.startsWith("payload:")) { armScanWatchdog(); sendScanPayload(step.substring(8)); if (activePanel.equals("OWASP")) renderNow(); return; }
+        }
+        finishScan();
+    }
+
+    private String scanStepLabel(String step) {
+        if (step.equals("discover")) return "descubriendo puntos de entrada";
+        if (step.equals("build-payload-steps")) return "eligiendo payloads para los puntos reflejados";
+        if (step.equals("probe")) return "sondeando caracteres críticos";
+        if (step.equals("headers")) return "analizando CSP y cookies";
+        if (step.equals("waf")) return "probando WAF";
+        if (step.startsWith("canary:")) return "enviando canario a " + step.substring(7);
+        if (step.startsWith("payload:")) return "probando payload en " + step.substring(8);
+        return step;
+    }
+
+    private void buildScanCanarySteps() {
+        int added = 0;
+        for (String f : coverageFormFields) {
+            if (added >= 8) break;
+            String[] parts = f.split("\\|", -1);
+            if (parts.length < 3) continue;
+            scanSteps.add("canary:" + ("POST".equals(parts[2]) ? "post:" : "form:") + parts[0] + ":" + parts[1]);
+            added++;
+        }
+        for (String p : coverageGetParams) {
+            if (added >= 8) break;
+            scanSteps.add("canary:get:" + p);
+            added++;
+        }
+        for (String c : coverageCookies) {
+            if (added >= 8) break;
+            scanSteps.add("canary:cookie:" + c);
+            added++;
+        }
+        if (added < 8) { scanSteps.add("canary:header:User-Agent"); added++; }
+        if (added < 8) { scanSteps.add("canary:header:Referer"); added++; }
+        for (String j : coverageJsonFields) {
+            if (added >= 8) break;
+            scanSteps.add("canary:json:" + j);
+            added++;
+        }
+        scanSteps.add("build-payload-steps");
+        scanSteps.add("probe");
+        scanSteps.add("headers");
+        scanSteps.add("waf");
+    }
+
+    private void buildScanPayloadSteps() {
+        int inserted = 0;
+        for (java.util.Map.Entry<String, String> e : coverageResults.entrySet()) {
+            if (inserted >= 4) break;
+            if (e.getValue() != null && e.getValue().startsWith("Canario encontrado")) {
+                scanSteps.add(scanStepIndex, "payload:" + e.getKey());
+                inserted++;
+            }
+        }
+    }
+
+    private String payloadForContext(String ctx) {
+        if ("atributo".equals(ctx)) return "javascript:alert(document.domain)";
+        if ("script".equals(ctx)) return "';alert(document.domain);//";
+        if ("css".equals(ctx)) return "</style><script>alert(document.domain)</script>";
+        return "<img src=x onerror=alert(document.domain)>";
+    }
+
+    private void sendScanPayload(String key) {
+        String payload = payloadForContext(coverageContexts.get(key));
+        xssAlertText = null;
+        xssTestActive = true;
+        if (key.startsWith("get:")) {
+            String name = key.substring(4);
+            armPendingTest(key, "scanpayload");
+            String js = "(function(){var u = new URL(location.href); u.searchParams.set(" + org.json.JSONObject.quote(name) + ", " + org.json.JSONObject.quote(payload) + "); location.href = u.toString();})()";
+            webView.evaluateJavascript(js, null);
+        } else if (key.startsWith("form:") || key.startsWith("post:")) {
+            String[] parts = key.split(":", 3);
+            if (parts.length < 3) { xssTestActive = false; advanceScanForStep(scanCurrentId); return; }
+            armPendingTest(key, "scanpayload");
+            String js = "(function(){var f = document.forms[" + parts[1] + "]; if (!f) return 'sin formulario';"
+                    + "var els = f.elements[" + org.json.JSONObject.quote(parts[2]) + "];"
+                    + "if (!els) return 'sin campo';"
+                    + "var el = (els.length !== undefined && els.tagName === undefined) ? els[0] : els;"
+                    + "el.value = " + org.json.JSONObject.quote(payload) + ";"
+                    + "f.submit(); return 'ok';})()";
+            webView.evaluateJavascript(js, null);
+        } else if (key.startsWith("cookie:")) {
+            String name = key.substring(7);
+            String url = webView.getUrl();
+            if (url == null) { xssTestActive = false; advanceScanForStep(scanCurrentId); return; }
+            android.webkit.CookieManager.getInstance().setCookie(url, name + "=" + Uri.encode(payload) + "; Path=/");
+            android.webkit.CookieManager.getInstance().flush();
+            armPendingTest(key, "scanpayload");
+            webView.reload();
+        } else if (key.equals("header:User-Agent")) {
+            if (coverageUaBackup == null) coverageUaBackup = webView.getSettings().getUserAgentString();
+            webView.getSettings().setUserAgentString(payload);
+            armPendingTest(key, "scanpayload");
+            webView.reload();
+        } else if (key.equals("header:Referer")) {
+            String url = webView.getUrl();
+            if (url == null) { xssTestActive = false; advanceScanForStep(scanCurrentId); return; }
+            java.util.HashMap<String, String> headers = new java.util.HashMap<>();
+            headers.put("Referer", payload);
+            armPendingTest(key, "scanpayload");
+            webView.loadUrl(url, headers);
+        } else if (key.startsWith("json:")) {
+            String field = key.substring(5);
+            String qField = org.json.JSONObject.quote(field);
+            String js = "(function(){var n = 0;"
+                    + "document.querySelectorAll('script[type=\"application/json\"]').forEach(function(s){"
+                    + "try { var o = JSON.parse(s.textContent); if (" + qField + " in o) { o[" + qField + "] = " + org.json.JSONObject.quote(payload) + "; s.textContent = JSON.stringify(o); n++; } } catch(e){} });"
+                    + "return n;})()";
+            webView.evaluateJavascript(js, value -> webView.postDelayed(() -> completeScanPayload(key), 1200));
+        } else {
+            xssTestActive = false;
+            advanceScanForStep(scanCurrentId);
+        }
+    }
+
+    private void completeScanPayload(String key) {
+        boolean vuln = xssAlertText != null;
+        xssTestActive = false;
+        coverageResults.put(key, vuln ? "VULNERABLE — el payload ejecutó JavaScript" : "sin ejecución");
+        if (vuln) { scanVuln++; addScanFinding("[ALTO] XSS ejecutado en " + key); }
+        xssAlertText = null;
+        if (scanRunning) advanceScanForStep(scanCurrentId);
+        else if (activePanel.equals("OWASP")) renderNow();
+    }
+
+    private void finishScan() {
+        scanRunning = false;
+        StringBuilder out = new StringBuilder();
+        out.append("Escaneo terminado. Puntos probados: ").append(coverageTested.size())
+           .append("  •  Reflejados: ").append(scanReflected)
+           .append("  •  Con ejecución XSS: ").append(scanVuln).append("\n");
+        if (scanFindings.isEmpty()) out.append("Sin hallazgos de ejecución. Los puntos reflejados están en Cobertura para probar otros payloads a mano.");
+        scanStatus = out.toString();
+        if (activePanel.equals("OWASP")) renderNow();
+    }
+
+    private void showAutofillSection() {
+        addPanelText("Llena los formularios de la página sin escribir a mano: con el canario para probar reflejos, o con datos de prueba realistas según el tipo de campo.", Color.LTGRAY);
+        addPanelButton("Llenar formularios con el canario", v -> autofillForms(true));
+        addPanelButton("Llenar formularios con datos de prueba", v -> autofillForms(false));
+        addPanelButton("Llenar y enviar el primer formulario (canario)", v -> autofillAndSubmitFirstForm());
+        if (autofillResults != null) addPanelText(autofillResults, Color.rgb(215, 220, 230));
+    }
+
+    private void autofillForms(boolean useCanary) {
+        String token = useCanary ? canaryToken.trim() : null;
+        if (useCanary && (token == null || token.isEmpty())) { Toast.makeText(this, "Escribe un canario primero", Toast.LENGTH_SHORT).show(); return; }
+        final String fToken = token;
+        String js = "JSON.stringify((function(){"
+                + "var n = 0;"
+                + "for (var i = 0; i < document.forms.length; i++) {"
+                + "var f = document.forms[i];"
+                + "for (var j = 0; j < f.elements.length; j++) {"
+                + "var el = f.elements[j];"
+                + "if (!el.name || el.disabled || el.readOnly) continue;"
+                + "var tag = el.tagName; var type = (el.type || '').toLowerCase();"
+                + "if (tag === 'SELECT') { if (el.options.length > 1) { el.selectedIndex = 1; n++; } continue; }"
+                + "if (type === 'checkbox' || type === 'radio') { if (!el.checked) { el.checked = true; n++; } continue; }"
+                + "if (type === 'submit' || type === 'button' || type === 'hidden' || type === 'file') continue;"
+                + "var name = el.name.toLowerCase();"
+                + "var value = " + (useCanary ? org.json.JSONObject.quote(token) : "null") + ";"
+                + "if (value === null) {"
+                + "if (type === 'email' || name.indexOf('mail') >= 0) value = 'prueba@example.com';"
+                + "else if (type === 'password' || name.indexOf('pass') >= 0) value = 'Prueba123!';"
+                + "else if (type === 'tel' || name.indexOf('tel') >= 0 || name.indexOf('phone') >= 0) value = '5551234567';"
+                + "else if (type === 'number' || type === 'range') value = '123';"
+                + "else if (type === 'date') value = '2026-01-15';"
+                + "else if (type === 'url' || name.indexOf('url') >= 0 || name.indexOf('web') >= 0) value = 'https://example.com';"
+                + "else if (name.indexOf('nombre') >= 0 || name.indexOf('name') >= 0) value = 'Prueba Usuario';"
+                + "else if (tag === 'TEXTAREA') value = 'Texto de prueba para el formulario.';"
+                + "else value = 'prueba';"
+                + "}"
+                + "el.value = value; n++;"
+                + "}"
+                + "}"
+                + "return {forms: document.forms.length, fields: n};"
+                + "})())";
+        webView.evaluateJavascript(js, value -> {
+            try {
+                org.json.JSONObject data = new org.json.JSONObject(unquote(value));
+                autofillResults = "Autollenado: " + data.optInt("fields") + " campos en " + data.optInt("forms") + " formulario(s)" + (useCanary ? " con el canario «" + fToken + "»." : " con datos de prueba.");
+            } catch (Exception e) {
+                autofillResults = "No se pudo llenar los formularios.";
+            }
+            if (activePanel.equals("OWASP")) renderNow();
+        });
+    }
+
+    private void autofillAndSubmitFirstForm() {
+        if (!checkCanary()) return;
+        autofillResults = "Primer formulario llenado con el canario y enviado. El reflejo aparecerá en la sección Canario.";
+        armPendingTest("canary:form", "canary");
+        String js = "(function(){if (!document.forms.length) return 'sin formularios';"
+                + "var f = document.forms[0];"
+                + "for (var i = 0; i < f.elements.length; i++) { var el = f.elements[i]; if (el.name && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && el.type !== 'submit' && el.type !== 'button' && el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'hidden' && el.type !== 'file') { el.value = " + org.json.JSONObject.quote(canaryToken.trim()) + "; } }"
+                + "f.submit(); return 'ok';})()";
+        webView.evaluateJavascript(js, value -> {
+            if ("sin formularios".equals(unquote(value))) {
+                coveragePendingTest = null;
+                coveragePendingKind = null;
+                autofillResults = "La página no tiene formularios.";
+                if (activePanel.equals("OWASP")) renderNow();
+            }
+        });
+        renderNow();
+    }
+
+    private void repeaterTestWith(String value, boolean asBody) {
+        if (value == null || value.isEmpty()) { Toast.makeText(this, "No hay valor para probar", Toast.LENGTH_SHORT).show(); return; }
+        if (asBody) {
+            repeaterBody = value;
+            String m = repeaterMethod == null ? "" : repeaterMethod.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!m.equals("POST") && !m.equals("PUT") && !m.equals("PATCH")) repeaterMethod = "POST";
+        } else {
+            String base = repeaterUrl == null ? "" : repeaterUrl.trim();
+            if (base.isEmpty()) { Toast.makeText(this, "Escribe una URL primero", Toast.LENGTH_SHORT).show(); return; }
+            if (!base.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) base = "https://" + base;
+            repeaterUrl = Uri.parse(base).buildUpon().appendQueryParameter("q", value).build().toString();
+        }
+        sendRepeaterRequest();
     }
 
     private void analyzeJsBundles() {
