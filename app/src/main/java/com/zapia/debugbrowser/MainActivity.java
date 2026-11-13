@@ -2364,6 +2364,7 @@ public class MainActivity extends Activity {
         scanVuln = 0;
         scanSteps.add("discover");
         scanStatus = "Escaneo iniciado…";
+        termPrint("$ owasp --escaneo " + shortUrl(webView.getUrl()), NEON_BLUE);
         renderNow();
         runNextScanStep();
     }
@@ -3849,6 +3850,16 @@ public class MainActivity extends Activity {
         addPanelButton(sqliDetectRunning ? "Detener SQLi" : "SQLi: solo detección", v -> { if (sqliDetectRunning) sqliDetectRunning = false; else runSqliDetection(); });
         // v3.5: comprobación segura de FZZ también desde la Terminal.
         addPanelButton(fzzSafeRunning ? "Detener FZZ" : "FZZ: comprobación segura", v -> { if (fzzSafeRunning) fzzSafeRunning = false; else runFzzSafeCheck(); });
+        addPanelText("Ejecución automática por apartado", Color.WHITE);
+        addPanelText("Cada botón corre la acción automática de ese apartado y deja el resultado en esta terminal.", Color.LTGRAY);
+        addPanelButton("Consola · volcar errores recientes", v -> termDumpConsole());
+        addPanelButton("Solicitudes · volcar peticiones recientes", v -> termDumpNetwork());
+        addPanelButton("Repetidor · enviar petición actual", v -> sendRepeaterRequest());
+        addPanelButton("OWASP · escaneo automático completo", v -> startScan());
+        addPanelButton("JS y bundles · analizar y generar payloads", v -> termRunJs());
+        addPanelButton("Recon · DNS, mapa y tecnologías", v -> termRunRecon());
+        addPanelButton("VPN · comprobar estado del túnel", v -> termCheckVpn());
+        addPanelButton("Reporte · generar y resumir", v -> termRunReport());
         addPanelButton("Limpiar terminal", v -> { synchronized (terminalLines) { terminalLines.clear(); terminalColors.clear(); } if (terminalView != null) terminalView.setText(""); renderNow(); });
         terminalView = new android.widget.TextView(this);
         terminalView.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -3902,7 +3913,7 @@ public class MainActivity extends Activity {
         long deadline = System.currentTimeMillis() + 30000;
         while (System.currentTimeMillis() < deadline) {
             try { Thread.sleep(300); } catch (InterruptedException ignored) { return; }
-            boolean done = which == 0 ? !techAnalyzing : which == 1 ? !cspAnalyzing : !wafChecking;
+            boolean done = which == 0 ? !techAnalyzing : which == 1 ? !cspAnalyzing : which == 2 ? !wafChecking : which == 3 ? !dnsResolving : !crawlRunning;
             if (done) return;
         }
     }
@@ -4681,6 +4692,124 @@ public class MainActivity extends Activity {
         else jsGenSourceResult = "Sin identificadores («X is not defined») ni URLs con parámetros en la consola, o la lista ya está llena (máx. 20).";
         termPrint("$ payloads consola → " + added + " añadidos", added > 0 ? Color.rgb(105, 205, 150) : Color.rgb(215, 220, 230));
         renderNow();
+    }
+
+    private String oneLine(String s) {
+        if (s == null) return "";
+        String t = s.replace("\n", " | ");
+        return t.length() > 140 ? t.substring(0, 140) + "…" : t;
+    }
+
+    // Consola (v3.6): los errores recientes a la terminal; si no hay
+    // errores, los últimos registros tal cual.
+    private void termDumpConsole() {
+        termPrint("$ consola --errores", NEON_BLUE);
+        int shown = 0;
+        synchronized (consoleRecords) {
+            for (int i = consoleRecords.size() - 1; i >= 0 && shown < 10; i--) {
+                String entry = consoleRecords.get(i);
+                if (!entry.contains("ERROR")) continue;
+                termPrint("  " + oneLine(entry), Color.rgb(255, 120, 120));
+                shown++;
+            }
+            if (shown == 0) {
+                for (int i = consoleRecords.size() - 1; i >= 0 && shown < 5; i--) {
+                    termPrint("  " + oneLine(consoleRecords.get(i)), Color.rgb(215, 220, 230));
+                    shown++;
+                }
+            }
+        }
+        if (shown == 0) termPrint("→ sin registros en la consola", Color.LTGRAY);
+        else termPrint("→ " + shown + " registros", Color.rgb(215, 220, 230));
+    }
+
+    // Solicitudes (v3.6): los eventos CDP Network recientes a la terminal.
+    private void termDumpNetwork() {
+        termPrint("$ solicitudes --recientes", NEON_BLUE);
+        int shown = 0;
+        synchronized (cdpNetworkRecords) {
+            for (int i = cdpNetworkRecords.size() - 1; i >= 0 && shown < 10; i--) {
+                termPrint("  " + oneLine(cdpNetworkRecords.get(i)), Color.rgb(215, 220, 230));
+                shown++;
+            }
+        }
+        if (shown == 0) termPrint("→ sin peticiones registradas (carga una página primero)", Color.LTGRAY);
+        else termPrint("→ " + shown + " peticiones", Color.rgb(215, 220, 230));
+    }
+
+    // JS y bundles (v3.6): analiza los bundles y luego genera payloads.
+    private void termRunJs() {
+        if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        if (terminalRunning) return;
+        terminalRunning = true;
+        termPrint("$ js --analizar --payloads", NEON_BLUE);
+        renderNow();
+        final String before = jsBundlesJson;
+        new Thread(() -> {
+            runOnUiThread(() -> analyzeJsBundles());
+            long deadline = System.currentTimeMillis() + 10000;
+            while (System.currentTimeMillis() < deadline && jsBundlesJson == before) {
+                try { Thread.sleep(300); } catch (InterruptedException ignored) { return; }
+            }
+            runOnUiThread(() -> {
+                generatePayloadsFromBundles();
+                termPrint("→ bundles: " + (jsBundlesSummary == null ? "sin resumen" : oneLine(jsBundlesSummary.split("\n")[0])) + " · payloads generados: " + jsPayloadValues.size(), Color.rgb(215, 220, 230));
+            });
+            runOnUiThread(() -> {
+                terminalRunning = false;
+                termPrint("$ js terminado", Color.rgb(105, 205, 150));
+                if (activePanel.equals("TERMINAL")) renderNow();
+            });
+        }).start();
+    }
+
+    // Recon (v3.6): DNS, mapa del sitio y tecnologías, en orden.
+    private void termRunRecon() {
+        if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        if (terminalRunning) return;
+        terminalRunning = true;
+        termPrint("$ recon --dns --mapa --tecnologias", NEON_BLUE);
+        renderNow();
+        new Thread(() -> {
+            runOnUiThread(() -> resolveDns());
+            waitTerminalFlag(3);
+            runOnUiThread(() -> crawlSite());
+            waitTerminalFlag(4);
+            runOnUiThread(() -> detectTech());
+            waitTerminalFlag(0);
+            runOnUiThread(() -> {
+                terminalRunning = false;
+                termPrint("$ recon terminado", Color.rgb(105, 205, 150));
+                if (activePanel.equals("TERMINAL")) renderNow();
+            });
+        }).start();
+    }
+
+    // VPN (v3.6): estado del túnel y apps instaladas.
+    private void termCheckVpn() {
+        termPrint("$ vpn --estado", NEON_BLUE);
+        boolean tsInstalled = isAppInstalled(TAILSCALE_PACKAGE);
+        boolean tsConnected = tsInstalled && isTailscaleConnected();
+        termPrint("  Tailscale: " + (tsInstalled ? (tsConnected ? "instalado · CONECTADO (IP 100.64.0.0/10)" : "instalado · desconectado") : "no instalado"), tsConnected ? Color.rgb(105, 205, 150) : Color.rgb(215, 220, 230));
+        termPrint("  Cloudflare One: " + (isAppInstalled(CLOUDFLARE_ONE_PACKAGE) ? "instalado" : "no instalado"), Color.rgb(215, 220, 230));
+        termPrint("  1.1.1.1 (WARP): " + (isAppInstalled(WARP_PACKAGE) ? "instalado" : "no instalado"), Color.rgb(215, 220, 230));
+    }
+
+    // Reporte (v3.6): genera el reporte y deja el resumen en la terminal.
+    private void termRunReport() {
+        termPrint("$ reporte --resumen", NEON_BLUE);
+        String text = buildReportText();
+        if (text == null || text.isEmpty()) { termPrint("→ sin reporte", Color.LTGRAY); return; }
+        int findings = scanFindings.size() + intruderFindings.size();
+        termPrint("→ hallazgos: " + findings + " (escaneo " + scanFindings.size() + " · Intruso " + intruderFindings.size() + ")", findings > 0 ? Color.rgb(255, 205, 100) : Color.rgb(105, 205, 150));
+        String[] lines = text.split("\n");
+        int printed = 0;
+        for (int i = 0; i < lines.length && printed < 12; i++) {
+            String l = lines[i].trim();
+            if (l.isEmpty()) continue;
+            termPrint("  " + oneLine(l), Color.rgb(215, 220, 230));
+            printed++;
+        }
     }
 
     private void analyzeJsBundles() {
