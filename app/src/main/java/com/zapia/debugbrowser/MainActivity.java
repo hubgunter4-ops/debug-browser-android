@@ -168,6 +168,8 @@ public class MainActivity extends Activity {
     private android.widget.TextView terminalView;
     private android.widget.ScrollView panelScroll;
     private boolean terminalRunning;
+    // v3.4: detección SQLi (solo detección, sin extracción).
+    private boolean sqliDetectRunning;
     private String intruderUa;
     private String scanStatus;
     private java.util.ArrayList<String> scanFindings = new java.util.ArrayList<>();
@@ -2283,6 +2285,9 @@ public class MainActivity extends Activity {
     private void showScanSection() {
         addPanelText("Un toque ejecuta toda la secuencia: descubrir entradas, enviar el canario a cada una, probar payloads en las que reflejan, sondear caracteres, revisar CSP y cookies, y probar el WAF. Al final muestra los hallazgos con severidad.", Color.LTGRAY);
         addPanelButton(scanRunning ? "Detener escaneo" : "Iniciar escaneo automático", v -> { if (scanRunning) stopScan(); else startScan(); });
+        // v3.4: SQLi solo detección (sin extracción). Vive aquí y en la
+        // Terminal; comparte el motor directo y las reglas de v3.3.
+        addPanelButton(sqliDetectRunning ? "Detener SQLi" : "SQLi: solo detección", v -> { if (sqliDetectRunning) sqliDetectRunning = false; else runSqliDetection(); });
         if (scanStatus != null) addPanelText(scanStatus, Color.WHITE);
         if (!scanFindings.isEmpty()) {
             StringBuilder out = new StringBuilder("Hallazgos:\n");
@@ -3443,7 +3448,18 @@ public class MainActivity extends Activity {
                     if (activePanel.equals("REPETIDOR")) renderNow();
                 });
                 if (flags.contains("REFLEJADO") || flags.contains("ERROR SQL") || flags.contains("TRAVERSAL")) {
-                    final String finding = "[ALTO] Intruso: el parámetro «" + targetParam + "» " + (flags.contains("REFLEJADO") ? "refleja el payload" : flags.contains("ERROR SQL") ? "devuelve error de base de datos" : "devuelve contenido de ruta") + " con «" + shortPayload(payload) + "»";
+                    // v3.4: alinea el Intruso con la regla de evidencia de
+                    // v3.3. Un reflejo solo nunca es [ALTO]: sin codificar
+                    // es [MEDIO], solo codificado es [INFO]. Un error SQL
+                    // o contenido de ruta es evidencia, no ejecución: [MEDIO].
+                    final boolean rawReflected = body.contains(payload);
+                    final String sev;
+                    final String what;
+                    if (flags.contains("TRAVERSAL")) { sev = "[MEDIO]"; what = "devuelve contenido de ruta"; }
+                    else if (flags.contains("ERROR SQL")) { sev = "[MEDIO]"; what = "devuelve error de base de datos"; }
+                    else if (rawReflected) { sev = "[MEDIO]"; what = "refleja el payload sin codificar"; }
+                    else { sev = "[INFO]"; what = "refleja el payload solo codificado"; }
+                    final String finding = sev + " Intruso: el parámetro «" + targetParam + "» " + what + " con «" + shortPayload(payload) + "»";
                     runOnUiThread(() -> intruderFindings.add(finding));
                 }
                 try { Thread.sleep(300); } catch (InterruptedException ignored) { }
@@ -3739,6 +3755,7 @@ public class MainActivity extends Activity {
         addPanelText("Terminal · ejecución", NEON_BLUE_HEADING);
         addPanelText("Cada envío de la app deja aquí su línea: tecnologías, cabeceras, WAF, Intruso (fuzzing), sondeos del escaneo y pruebas de parámetros. «Ejecutar secuencia» los corre todos seguidos sobre la página actual.", Color.LTGRAY);
         addPanelButton(terminalRunning ? "Ejecutando secuencia…" : "▶ Ejecutar secuencia", v -> runTerminalSequence());
+        addPanelButton(sqliDetectRunning ? "Detener SQLi" : "SQLi: solo detección", v -> { if (sqliDetectRunning) sqliDetectRunning = false; else runSqliDetection(); });
         addPanelButton("Limpiar terminal", v -> { synchronized (terminalLines) { terminalLines.clear(); terminalColors.clear(); } if (terminalView != null) terminalView.setText(""); renderNow(); });
         terminalView = new android.widget.TextView(this);
         terminalView.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -3848,6 +3865,190 @@ public class MainActivity extends Activity {
             } else termPrint("  SQLi: sin error en «" + name + "»" + (r3 == null ? " (sin respuesta)" : " (HTTP " + r3[0] + ")"), Color.rgb(215, 220, 230));
             try { Thread.sleep(300); } catch (InterruptedException ignored) { }
         }
+    }
+
+    // v3.4: detección SQLi, SOLO DETECCIÓN. Reimplementación en Java
+    // de los conceptos del script de Manuel (línea base, error,
+    // booleano verdadero/falso, una prueba de tiempo, conteo de
+    // columnas). Lo que NO se integra, bajo ningún concepto:
+    // - extracción: sin GROUP_CONCAT, information_schema, sqlite_master,
+    //   pg_tables/sysobjects, sin bases/tablas/columnas/datos, sin
+    //   búsqueda binaria carácter por carácter, sin SLEEP en bucle.
+    // - bypass WAF para extraer: sin técnicas de evasión en cascada,
+    //   sin tampers, sin comentarios /**/ para evadir.
+    // - integración sqlmap: sin subprocess, sin --risk/--level, sin
+    //   modo stealth/anti-forense.
+    // Límites: máx. 6 parámetros GET, 1 intento por técnica y
+    // parámetro, vigilante de 12 s por paso (timeouts 5 s/7 s por
+    // petición), botón de detener. Nunca [ALTO]: la detección sola es
+    // como mucho [MEDIO] y pide confirmación manual.
+    private static final String[] SQLI_ERROR_SIGNS = {"sql", "mysql", "syntax", "oracle", "postgresql", "sqlite", "warning", "error in"};
+
+    private boolean sqliErrorSign(String lowerBody) {
+        for (String s : SQLI_ERROR_SIGNS) if (lowerBody.contains(s)) return true;
+        return false;
+    }
+
+    // Fragmento alrededor de la primera señal de error SQL, para el
+    // hallazgo. Busca en minúsculas pero recorta del cuerpo original.
+    private String sqliErrorFragment(String body) {
+        if (body == null) return "";
+        String lower = body.toLowerCase(java.util.Locale.ROOT);
+        for (String s : SQLI_ERROR_SIGNS) {
+            int i = lower.indexOf(s);
+            if (i >= 0) return snippetAround(body, body.substring(i, Math.min(body.length(), i + s.length())));
+        }
+        return "";
+    }
+
+    // Petición GET directa con tiempo: devuelve {código, cuerpo, ms}
+    // o null sin respuesta. Como directProbe pero con cookies de sesión
+    // y midiendo el tiempo (lo necesita la prueba por tiempo).
+    private String[] directProbeTimed(String urlStr, String ua, String cookies) {
+        java.net.HttpURLConnection conn = null;
+        long start = System.currentTimeMillis();
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(7000);
+            conn.setRequestProperty("User-Agent", ua);
+            if (cookies != null && !cookies.isEmpty()) conn.setRequestProperty("Cookie", cookies);
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            java.io.InputStream in;
+            try { in = conn.getInputStream(); } catch (Exception e) { in = conn.getErrorStream(); }
+            String body = "";
+            if (in != null) {
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int read, total = 0;
+                while ((read = in.read(chunk)) != -1 && total < 32 * 1024) { buf.write(chunk, 0, read); total += read; }
+                in.close();
+                body = new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            return new String[]{String.valueOf(code), body, String.valueOf(System.currentTimeMillis() - start)};
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void runSqliDetection() {
+        String url = webView.getUrl();
+        if (url == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        if (sqliDetectRunning) return;
+        sqliDetectRunning = true;
+        final String target = url;
+        // v3.2/v3.3: User-Agent y cookies se capturan en el hilo
+        // principal antes de cualquier petición en segundo plano.
+        final String ua = webView.getSettings().getUserAgentString();
+        final String cookies = android.webkit.CookieManager.getInstance().getCookie(target);
+        final String targetShort = shortUrl(target);
+        termPrint("$ sqli solo-deteccion → " + targetShort, NEON_BLUE);
+        termPrint("! Solo en objetivos autorizados. Detección sin extracción: no se sacan bases, tablas, columnas ni datos.", Color.rgb(255, 205, 100));
+        renderNow();
+        new Thread(() -> {
+            java.util.Set<String> names = Uri.parse(target).getQueryParameterNames();
+            if (names == null || names.isEmpty()) {
+                termPrint("→ sin parámetros GET en la URL actual", Color.LTGRAY);
+            } else {
+                int tested = 0;
+                for (String name : names) {
+                    if (!sqliDetectRunning) break;
+                    if (tested >= 6) break;
+                    tested++;
+                    final String fName = name;
+                    termPrint("$ sqli «" + name + "» → " + targetShort, NEON_BLUE);
+                    String normUrl = normalizeScanUrl(target);
+                    // 1. Línea base.
+                    String[] base = directProbeTimed(urlWithParam(target, name, "1"), ua, cookies);
+                    if (base == null) { termPrint("  base: sin respuesta", Color.rgb(215, 220, 230)); continue; }
+                    int baseCode = Integer.parseInt(base[0]);
+                    int baseLen = base[1].length();
+                    long baseMs = Long.parseLong(base[2]);
+                    termPrint("  base: HTTP " + baseCode + " · " + baseLen + " B · " + baseMs + " ms", Color.rgb(215, 220, 230));
+                    boolean baseHasError = sqliErrorSign(base[1].toLowerCase(java.util.Locale.ROOT));
+                    // 2. Detección por error: una comilla. Solo cuenta si
+                    // la señal de error NO estaba ya en la línea base.
+                    if (sqliDetectRunning) {
+                        String[] r = directProbeTimed(urlWithParam(target, name, "'"), ua, cookies);
+                        if (r != null && sqliErrorSign(r[1].toLowerCase(java.util.Locale.ROOT)) && !baseHasError) {
+                            termPrint("  error: ERROR SQL en «" + name + "» (HTTP " + r[0] + ")", Color.rgb(255, 120, 120));
+                            final String fText = "[MEDIO] Posible SQLi en «" + fName + "» (detección por error) · " + targetShort + " · HTTP " + r[0] + " · fragmento: " + sqliErrorFragment(r[1]);
+                            final String fKey = "sqli|error|" + normUrl + "|" + fName;
+                            runOnUiThread(() -> addScanFindingKeyed(fKey, fText));
+                        } else termPrint("  error: sin error SQL en «" + name + "»" + (r == null ? " (sin respuesta)" : " (HTTP " + r[0] + ")"), Color.rgb(215, 220, 230));
+                    }
+                    // 3. Detección booleana: UNA pareja verdadero/falso.
+                    if (sqliDetectRunning) {
+                        String[] rt = directProbeTimed(urlWithParam(target, name, "1' AND '1'='1"), ua, cookies);
+                        String[] rf = directProbeTimed(urlWithParam(target, name, "1' AND '1'='2"), ua, cookies);
+                        if (rt != null && rf != null) {
+                            int tol = Math.max(10, baseLen / 50);
+                            boolean trueNearBase = Math.abs(rt[1].length() - baseLen) <= tol;
+                            boolean falseDiffers = Math.abs(rf[1].length() - rt[1].length()) > tol || !rf[0].equals(rt[0]);
+                            if (trueNearBase && falseDiffers) {
+                                termPrint("  booleano: verdadero ≈ base, falso difiere en «" + name + "»", Color.rgb(255, 205, 100));
+                                final String fText = "[MEDIO] Posible SQLi booleana en «" + fName + "» (verdadero ≈ base, falso difiere; requiere confirmación manual) · " + targetShort + " · HTTP " + rt[0] + "/" + rf[0];
+                                final String fKey = "sqli|bool|" + normUrl + "|" + fName;
+                                runOnUiThread(() -> addScanFindingKeyed(fKey, fText));
+                            } else termPrint("  booleano: sin diferencia consistente en «" + name + "»", Color.rgb(215, 220, 230));
+                        } else termPrint("  booleano: sin respuesta en «" + name + "»", Color.rgb(215, 220, 230));
+                    }
+                    // 4. Detección por tiempo: UN solo intento, SLEEP 3 s.
+                    if (sqliDetectRunning) {
+                        String[] r = directProbeTimed(urlWithParam(target, name, "1' AND SLEEP(3)-- "), ua, cookies);
+                        if (r != null) {
+                            long ms = Long.parseLong(r[2]);
+                            if (ms > baseMs + 2000 && ms >= 2500) {
+                                termPrint("  tiempo: " + ms + " ms frente a base " + baseMs + " ms en «" + name + "»", Color.rgb(255, 205, 100));
+                                final String fText = "[MEDIO] Posible SQLi por tiempo en «" + fName + "» (" + ms + " ms frente a base " + baseMs + " ms; requiere confirmación manual) · " + targetShort + " · HTTP " + r[0];
+                                final String fKey = "sqli|time|" + normUrl + "|" + fName;
+                                runOnUiThread(() -> addScanFindingKeyed(fKey, fText));
+                            } else termPrint("  tiempo: sin retraso en «" + name + "» (" + ms + " ms)", Color.rgb(215, 220, 230));
+                        } else termPrint("  tiempo: sin respuesta en «" + name + "»", Color.rgb(215, 220, 230));
+                    }
+                    // 5. Conteo de columnas: ORDER BY incremental y UNION
+                    // SELECT NULL de 1 a 5 columnas como máximo. Solo
+                    // dice si UNION es posible; no extrae nombres.
+                    if (sqliDetectRunning) {
+                        int orderCols = 0;
+                        for (int n = 1; n <= 5 && sqliDetectRunning; n++) {
+                            String[] r = directProbeTimed(urlWithParam(target, name, "1' ORDER BY " + n + "-- "), ua, cookies);
+                            if (r == null) break;
+                            if (containsSqlError(r[1].toLowerCase(java.util.Locale.ROOT)) || !r[0].equals(String.valueOf(baseCode))) break;
+                            orderCols = n;
+                        }
+                        int unionCols = 0;
+                        for (int n = 1; n <= 5 && sqliDetectRunning; n++) {
+                            StringBuilder nulls = new StringBuilder();
+                            for (int i = 0; i < n; i++) { if (i > 0) nulls.append(","); nulls.append("NULL"); }
+                            String[] r = directProbeTimed(urlWithParam(target, name, "' UNION SELECT " + nulls + "-- "), ua, cookies);
+                            if (r == null) break;
+                            if (r[0].equals("200") && !containsSqlError(r[1].toLowerCase(java.util.Locale.ROOT))) { unionCols = n; break; }
+                        }
+                        if (unionCols > 0) {
+                            termPrint("  columnas: UNION posible con " + unionCols + " columna(s) en «" + name + "»", Color.rgb(255, 205, 100));
+                            final String fText = "[INFO] UNION posible con " + unionCols + " columna(s) en «" + fName + "» (conteo, sin extraer nombres) · " + targetShort;
+                            final String fKey = "sqli|union|" + normUrl + "|" + fName;
+                            runOnUiThread(() -> addScanFindingKeyed(fKey, fText));
+                        } else if (orderCols > 0) {
+                            termPrint("  columnas: ORDER BY acepta hasta " + orderCols + " en «" + name + "», sin UNION", Color.rgb(215, 220, 230));
+                            final String fText = "[INFO] ORDER BY acepta hasta " + orderCols + " columna(s) en «" + fName + "» (conteo, sin UNION ni extracción) · " + targetShort;
+                            final String fKey = "sqli|orderby|" + normUrl + "|" + fName;
+                            runOnUiThread(() -> addScanFindingKeyed(fKey, fText));
+                        } else termPrint("  columnas: sin UNION ni ORDER BY en «" + name + "»", Color.rgb(215, 220, 230));
+                    }
+                    try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+                }
+            }
+            sqliDetectRunning = false;
+            runOnUiThread(() -> {
+                termPrint("$ sqli terminado", Color.rgb(105, 205, 150));
+                if (activePanel.equals("TERMINAL") || activePanel.equals("OWASP")) renderNow();
+            });
+        }).start();
     }
 
     private String urlWithParam(String baseUrl, String name, String value) {
