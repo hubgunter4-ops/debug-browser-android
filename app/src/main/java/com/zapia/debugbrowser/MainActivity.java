@@ -126,6 +126,16 @@ public class MainActivity extends Activity {
     private int wafNetSeq;
     private boolean wafChecking;
     private boolean cspAnalyzing;
+    // Repetidor y Decodificador estilo Burp (v1.9).
+    private String repeaterMethod = "GET";
+    private String repeaterUrl = "";
+    private String repeaterHeaders = "";
+    private String repeaterBody = "";
+    private String repeaterResult;
+    private boolean repeaterSending;
+    private java.util.ArrayList<String[]> repeaterRecent = new java.util.ArrayList<>();
+    private String decoderInput = "";
+    private String decoderOutput;
     private String xssPayload = "<img src=x onerror=alert('XSS')>";
     private String xssTestResult;
     private String xssAlertText;
@@ -161,6 +171,10 @@ public class MainActivity extends Activity {
                     String resource = request.isForMainFrame() ? "DOCUMENTO" : "RECURSO";
                     String result = response == null ? "Estado HTTP no expuesto por WebView" : ("HTTP " + response.getStatusCode() + " " + response.getMimeType());
                     addNetwork(String.format(Locale.US, "%s  %s  %s\n%s", method, resource, url, result));
+                    synchronized (repeaterRecent) {
+                        repeaterRecent.add(new String[]{method, url});
+                        while (repeaterRecent.size() > 50) repeaterRecent.remove(0);
+                    }
                 }
                 return response;
             }
@@ -262,7 +276,7 @@ public class MainActivity extends Activity {
         addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "DETAIL", "Detalle"); addTool(tools, "BLOCK", "Bloqueo");
         addTool(tools, "THROTTLE", "Red simulada"); addTool(tools, "CACHE", "Caché"); addTool(tools, "COOKIES", "Cookies"); addTool(tools, "SOCKETS", "Sockets");
         addTool(tools, "SECURITY", "Seguridad"); addTool(tools, "EXPORT", "Exportar"); addTool(tools, "TIMELINE", "Timeline"); addTool(tools, "DOM", "DOM");
-        addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP"); addTool(tools, "PERF", "Rendimiento"); addTool(tools, "VPN", "VPN"); addTool(tools, "JS", "JS y bundles"); addTool(tools, "DNS", "DNS"); addTool(tools, "OWASP", "OWASP");
+        addTool(tools, "DATOS", "Datos"); addTool(tools, "CDP", "CDP"); addTool(tools, "PERF", "Rendimiento"); addTool(tools, "VPN", "VPN"); addTool(tools, "JS", "JS y bundles"); addTool(tools, "DNS", "DNS"); addTool(tools, "OWASP", "OWASP"); addTool(tools, "REPETIDOR", "Repetidor");
         HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(false); toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
 
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
@@ -341,6 +355,8 @@ public class MainActivity extends Activity {
             showDnsPanel();
         } else if (activePanel.equals("OWASP")) {
             showOwaspPanel();
+        } else if (activePanel.equals("REPETIDOR")) {
+            showRepeaterPanel();
         } else if (activePanel.equals("RED")) {
             showToolView("Solicitudes", BuildConfig.DEBUG ? "CAPTURANDO" : "LIMITADO", "Vista independiente de Network CDP: requestId, método, URL, status, tipo y timing.", "0 solicitudes", "0 errores", "0 B");
             renderCdpNetworkRecords();
@@ -1677,6 +1693,258 @@ public class MainActivity extends Activity {
             }
             if (activePanel.equals("OWASP")) renderNow();
         });
+    }
+
+    // Repetidor y Decodificador estilo Burp (v1.9). El Repetidor reenvía
+    // una petición editada (método, URL, cabeceras y cuerpo) directo desde
+    // el teléfono, con las cookies de la sesión del WebView y su
+    // User-Agent salvo que se cambien en las cabeceras. El Decodificador
+    // convierte entre Base64, URL, entidades HTML y hexadecimal, y su
+    // resultado se puede copiar al cuerpo del Repetidor.
+    private EditText panelEditText(String text, String hint, int heightDp) {
+        EditText input = new EditText(this);
+        input.setSingleLine(false);
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(Color.LTGRAY);
+        input.setHint(hint);
+        input.setTextSize(12);
+        input.setPadding(dp(8), dp(6), dp(8), dp(6));
+        input.setBackgroundColor(Color.rgb(43, 48, 58));
+        input.setText(text == null ? "" : text);
+        panelContent.addView(input, new LinearLayout.LayoutParams(-1, dp(heightDp)));
+        return input;
+    }
+
+    private void showRepeaterPanel() {
+        addPanelText("Repetidor · estilo Burp", Color.rgb(105, 205, 255));
+        addPanelText("Edita una petición y reenvíala. Sale directa desde el teléfono, con las cookies de la sesión del WebView y su User-Agent, salvo que los cambies en las cabeceras.", Color.LTGRAY);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        EditText methodInput = new EditText(this);
+        methodInput.setSingleLine(true);
+        methodInput.setTextColor(Color.WHITE);
+        methodInput.setHintTextColor(Color.LTGRAY);
+        methodInput.setHint("GET");
+        methodInput.setTextSize(12);
+        methodInput.setPadding(dp(8), dp(6), dp(8), dp(6));
+        methodInput.setBackgroundColor(Color.rgb(43, 48, 58));
+        methodInput.setText(repeaterMethod);
+        methodInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { repeaterMethod = s.toString(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        EditText urlInput = new EditText(this);
+        urlInput.setSingleLine(true);
+        urlInput.setTextColor(Color.WHITE);
+        urlInput.setHintTextColor(Color.LTGRAY);
+        urlInput.setHint("https://…");
+        urlInput.setTextSize(12);
+        urlInput.setPadding(dp(8), dp(6), dp(8), dp(6));
+        urlInput.setBackgroundColor(Color.rgb(43, 48, 58));
+        urlInput.setText(repeaterUrl);
+        urlInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { repeaterUrl = s.toString(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        row.addView(methodInput, new LinearLayout.LayoutParams(dp(78), dp(40)));
+        row.addView(urlInput, new LinearLayout.LayoutParams(0, dp(40), 1));
+        panelContent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        addPanelText("Cabeceras (una por línea, Nombre: valor)", Color.WHITE);
+        EditText headersInput = panelEditText(repeaterHeaders, "Content-Type: application/json", 72);
+        headersInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { repeaterHeaders = s.toString(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        addPanelText("Cuerpo", Color.WHITE);
+        EditText bodyInput = panelEditText(repeaterBody, "Cuerpo de la petición (POST, PUT, PATCH…)", 72);
+        bodyInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { repeaterBody = s.toString(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        addPanelButton(repeaterSending ? "Enviando…" : "Enviar petición", v -> sendRepeaterRequest());
+        if (repeaterResult != null) addPanelText(repeaterResult, Color.rgb(215, 220, 230));
+        addPanelText("Peticiones recientes (registro de red)", Color.WHITE);
+        java.util.ArrayList<String[]> recent;
+        synchronized (repeaterRecent) { recent = new java.util.ArrayList<>(repeaterRecent); }
+        if (recent.isEmpty()) addPanelText("Aún no hay peticiones registradas. Carga una página y aparecerán aquí.", Color.LTGRAY);
+        else {
+            int start = Math.max(0, recent.size() - 8);
+            for (int i = recent.size() - 1; i >= start; i--) {
+                final String[] req = recent.get(i);
+                addPanelButton(req[0] + "  " + shortUrl(req[1]), v -> { repeaterMethod = req[0]; repeaterUrl = req[1]; renderNow(); });
+            }
+        }
+        addPanelText("Decodificador", Color.WHITE);
+        addPanelText("Base64, URL, entidades HTML y hexadecimal. Codifica o decodifica el texto de abajo.", Color.LTGRAY);
+        EditText decoderInputView = panelEditText(decoderInput, "Texto a codificar o decodificar", 72);
+        decoderInputView.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { }
+            public void onTextChanged(CharSequence s, int st, int before, int count) { decoderInput = s.toString(); }
+            public void afterTextChanged(android.text.Editable e) { }
+        });
+        addPanelButton("Base64: codificar", v -> runDecoder("b64e"));
+        addPanelButton("Base64: decodificar", v -> runDecoder("b64d"));
+        addPanelButton("URL: codificar", v -> runDecoder("urle"));
+        addPanelButton("URL: decodificar", v -> runDecoder("urld"));
+        addPanelButton("HTML: codificar", v -> runDecoder("htmle"));
+        addPanelButton("HTML: decodificar", v -> runDecoder("htmld"));
+        addPanelButton("Hex: codificar", v -> runDecoder("hexe"));
+        addPanelButton("Hex: decodificar", v -> runDecoder("hexd"));
+        if (decoderOutput != null) addPanelText(decoderOutput, Color.rgb(215, 220, 230));
+        addPanelButton("Copiar resultado al cuerpo del Repetidor", v -> { if (decoderOutput != null) { repeaterBody = decoderOutput; renderNow(); } });
+    }
+
+    private boolean hasHeader(java.util.Map<String, String> headers, String name) {
+        for (String k : headers.keySet()) if (k.equalsIgnoreCase(name)) return true;
+        return false;
+    }
+
+    private void sendRepeaterRequest() {
+        String method = (repeaterMethod == null ? "GET" : repeaterMethod.trim().toUpperCase(java.util.Locale.ROOT));
+        String rawUrl = repeaterUrl == null ? "" : repeaterUrl.trim();
+        if (method.isEmpty()) method = "GET";
+        if (rawUrl.isEmpty()) { Toast.makeText(this, "Escribe una URL", Toast.LENGTH_SHORT).show(); return; }
+        if (repeaterSending) return;
+        String url = rawUrl.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*") ? rawUrl : "https://" + rawUrl;
+        repeaterSending = true;
+        repeaterResult = "Enviando " + method + " " + shortUrl(url) + "…";
+        renderNow();
+        final String fMethod = method;
+        final String fUrl = url;
+        final String fHeaders = repeaterHeaders == null ? "" : repeaterHeaders;
+        final String fBody = repeaterBody == null ? "" : repeaterBody;
+        new Thread(() -> {
+            long start = System.currentTimeMillis();
+            String result;
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL(fUrl).openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(15000);
+                conn.setRequestMethod(fMethod);
+                conn.setInstanceFollowRedirects(true);
+                java.util.LinkedHashMap<String, String> headers = new java.util.LinkedHashMap<>();
+                for (String line : fHeaders.split("\n")) {
+                    int colon = line.indexOf(':');
+                    if (colon > 0) headers.put(line.substring(0, colon).trim(), line.substring(colon + 1).trim());
+                }
+                if (!hasHeader(headers, "User-Agent")) headers.put("User-Agent", webView.getSettings().getUserAgentString());
+                if (!hasHeader(headers, "Cookie")) {
+                    String cookies = android.webkit.CookieManager.getInstance().getCookie(fUrl);
+                    if (cookies != null && !cookies.isEmpty()) headers.put("Cookie", cookies);
+                }
+                byte[] bodyBytes = fBody.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                boolean hasBody = bodyBytes.length > 0 && (fMethod.equals("POST") || fMethod.equals("PUT") || fMethod.equals("PATCH") || fMethod.equals("DELETE"));
+                if (hasBody) {
+                    if (!hasHeader(headers, "Content-Type")) headers.put("Content-Type", "application/x-www-form-urlencoded");
+                    conn.setDoOutput(true);
+                }
+                for (java.util.Map.Entry<String, String> e : headers.entrySet()) conn.setRequestProperty(e.getKey(), e.getValue());
+                if (hasBody) {
+                    conn.setFixedLengthStreamingMode(bodyBytes.length);
+                    java.io.OutputStream out = conn.getOutputStream();
+                    out.write(bodyBytes);
+                    out.close();
+                }
+                int code = conn.getResponseCode();
+                long ms = System.currentTimeMillis() - start;
+                java.io.InputStream in;
+                try { in = conn.getInputStream(); } catch (Exception e) { in = conn.getErrorStream(); }
+                byte[] raw = new byte[0];
+                if (in != null) {
+                    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    int total = 0;
+                    while ((read = in.read(chunk)) != -1 && total < 64 * 1024) { buf.write(chunk, 0, read); total += read; }
+                    in.close();
+                    raw = buf.toByteArray();
+                }
+                String body = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+                StringBuilder out = new StringBuilder();
+                out.append("HTTP ").append(code).append("  •  ").append(ms).append(" ms  •  ").append(raw.length).append(" bytes\n");
+                out.append("URL final: ").append(conn.getURL()).append("\n");
+                out.append("Cabeceras de respuesta:\n");
+                java.util.Map<String, java.util.List<String>> respHeaders = conn.getHeaderFields();
+                int shown = 0;
+                if (respHeaders != null) {
+                    for (java.util.Map.Entry<String, java.util.List<String>> e : respHeaders.entrySet()) {
+                        if (shown >= 20) break;
+                        out.append(e.getKey() == null ? "Estado" : e.getKey()).append(": ").append(e.getValue()).append("\n");
+                        shown++;
+                    }
+                }
+                out.append("\nCuerpo");
+                if (raw.length > 4000) out.append(" (primeros 4000 caracteres de ").append(raw.length).append(" bytes)");
+                out.append(":\n").append(body.length() > 4000 ? body.substring(0, 4000) : body);
+                result = out.toString();
+            } catch (Exception e) {
+                result = "No se pudo enviar la petición: " + e.getMessage();
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                repeaterSending = false;
+                repeaterResult = finalResult;
+                if (activePanel.equals("REPETIDOR")) renderNow();
+            });
+        }).start();
+    }
+
+    private void runDecoder(String op) {
+        String input = decoderInput == null ? "" : decoderInput;
+        try {
+            switch (op) {
+                case "b64e": decoderOutput = android.util.Base64.encodeToString(input.getBytes(java.nio.charset.StandardCharsets.UTF_8), android.util.Base64.NO_WRAP); break;
+                case "b64d": decoderOutput = new String(android.util.Base64.decode(input.trim(), android.util.Base64.DEFAULT), java.nio.charset.StandardCharsets.UTF_8); break;
+                case "urle": decoderOutput = java.net.URLEncoder.encode(input, "UTF-8"); break;
+                case "urld": decoderOutput = java.net.URLDecoder.decode(input, "UTF-8"); break;
+                case "htmle": decoderOutput = htmlEncode(input); break;
+                case "htmld": decoderOutput = htmlDecode(input); break;
+                case "hexe": decoderOutput = hexEncode(input); break;
+                case "hexd": decoderOutput = hexDecode(input); break;
+                default: decoderOutput = "Operación desconocida.";
+            }
+        } catch (Exception e) {
+            decoderOutput = "No se pudo aplicar la operación: " + e.getMessage();
+        }
+        renderNow();
+    }
+
+    private String htmlEncode(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    private String htmlDecode(String s) {
+        String out = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&");
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("&#(\\d+);").matcher(out);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            try { m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(m.group(1))))); }
+            catch (Exception ignored) { }
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private String hexEncode(String s) {
+        byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        StringBuilder out = new StringBuilder();
+        for (byte v : b) out.append(String.format(java.util.Locale.US, "%02x", v));
+        return out.toString();
+    }
+
+    private String hexDecode(String s) {
+        String t = s.replaceAll("\\s+", "");
+        if (t.length() % 2 != 0) throw new IllegalArgumentException("longitud impar: el hexadecimal va de dos en dos");
+        byte[] b = new byte[t.length() / 2];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(t.substring(i * 2, i * 2 + 2), 16);
+        return new String(b, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private void analyzeJsBundles() {
