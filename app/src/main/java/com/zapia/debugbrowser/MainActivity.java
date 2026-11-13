@@ -138,8 +138,6 @@ public class MainActivity extends Activity {
     private int lastHttpErrorSeq;
     private String lastNetworkError;
     private int lastNetworkErrorSeq;
-    private int wafErrSeq;
-    private int wafNetSeq;
     private boolean wafChecking;
     private boolean cspAnalyzing;
     // Repetidor y Decodificador estilo Burp (v1.9).
@@ -160,6 +158,16 @@ public class MainActivity extends Activity {
     private int scanStepIndex;
     private int scanStepId;
     private int scanCurrentId;
+
+    // Terminal de ejecución (v3.2): registro en vivo de cada envío
+    // (tecnologías, cabeceras, WAF, Intruso, sondeos del escaneo y
+    // pruebas de parámetros), con líneas de colores estilo consola.
+    private java.util.ArrayList<String> terminalLines = new java.util.ArrayList<>();
+    private java.util.ArrayList<Integer> terminalColors = new java.util.ArrayList<>();
+    private android.widget.TextView terminalView;
+    private android.widget.ScrollView panelScroll;
+    private boolean terminalRunning;
+    private String intruderUa;
     private String scanStatus;
     private java.util.ArrayList<String> scanFindings = new java.util.ArrayList<>();
     private int scanReflected;
@@ -245,7 +253,6 @@ public class MainActivity extends Activity {
                         if (coveragePendingTest == null || !coveragePendingTest.equals(pending)) return;
                         coveragePendingTest = null;
                         coveragePendingKind = null;
-                        if ("waf".equals(kind)) completeWafCheck(pending);
                         else if ("probe".equals(kind)) analyzeProbeChars(pending);
                         else if ("scanpayload".equals(kind)) completeScanPayload(pending);
                         else completeCanarySearch(pending);
@@ -330,7 +337,7 @@ public class MainActivity extends Activity {
         LinearLayout tools = new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL); tools.setPadding(dp(3), 0, dp(3), 0); tools.setBackgroundColor(NEON_TOOLBAR_BG);
         addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "REPETIDOR", "Repetidor");
         addTool(tools, "OWASP", "OWASP"); addTool(tools, "JS", "JS y bundles"); addTool(tools, "RECON", "Recon");
-        addTool(tools, "VPN", "VPN"); addTool(tools, "REPORTE", "Reporte");
+        addTool(tools, "VPN", "VPN"); addTool(tools, "REPORTE", "Reporte"); addTool(tools, "TERMINAL", "Terminal");
         HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(false); toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
 
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
@@ -341,12 +348,12 @@ public class MainActivity extends Activity {
         filterInput = new EditText(this); filterInput.setSingleLine(true); filterInput.setTextColor(Color.WHITE); filterInput.setHintTextColor(Color.LTGRAY); filterInput.setHint("Filtrar registros"); filterInput.setTextSize(12); filterInput.setPadding(dp(8), 0, dp(8), 0); filterInput.setBackgroundColor(Color.rgb(43,48,58));
         filterInput.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence s,int st,int c,int a){} public void onTextChanged(CharSequence s,int st,int before,int count){ requestRender(); } public void afterTextChanged(android.text.Editable e){} });
         panel.addView(filterInput, new LinearLayout.LayoutParams(-1, dp(36)));
-        ScrollView scroll = new ScrollView(this); panelContent = new LinearLayout(this); panelContent.setOrientation(LinearLayout.VERTICAL); panelContent.setPadding(dp(8), dp(3), dp(8), dp(8)); scroll.addView(panelContent); panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(150)));
+        ScrollView scroll = new ScrollView(this); panelScroll = scroll; panelContent = new LinearLayout(this); panelContent.setOrientation(LinearLayout.VERTICAL); panelContent.setPadding(dp(8), dp(3), dp(8), dp(24)); scroll.addView(panelContent); panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout actions = new LinearLayout(this); actions.setGravity(Gravity.RIGHT);
         Button clear = button("Borrar"); clear.setTextSize(11); clear.setOnClickListener(v -> clearRecords());
         Button export = button("Exportar"); export.setTextSize(11); export.setOnClickListener(v -> exportRecords());
         actions.addView(clear, new LinearLayout.LayoutParams(dp(72), dp(34))); actions.addView(export, new LinearLayout.LayoutParams(dp(80), dp(34))); panel.addView(actions);
-        root.addView(panel); setContentView(root); root.requestApplyInsets(); renderNow();
+        root.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1)); setContentView(root); root.requestApplyInsets(); renderNow();
     }
 
     private void addTool(LinearLayout row, String key, String label) {
@@ -414,6 +421,7 @@ public class MainActivity extends Activity {
     private void renderPanel() {
         if (panelContent == null) return;
         panelContent.removeAllViews();
+        terminalView = null;
         if (activePanel.equals("VPN")) {
             showVpnPanel();
         } else if (activePanel.equals("JS")) {
@@ -426,6 +434,8 @@ public class MainActivity extends Activity {
             showReconPanel();
         } else if (activePanel.equals("REPORTE")) {
             showReportPanel();
+        } else if (activePanel.equals("TERMINAL")) {
+            showTerminalPanel();
         } else if (activePanel.equals("RED")) {
             showToolView("Solicitudes", BuildConfig.DEBUG ? "CAPTURANDO" : "LIMITADO", "Vista independiente de Network CDP: requestId, método, URL, status, tipo y timing.", "0 solicitudes", "0 errores", "0 B");
             renderCdpNetworkRecords();
@@ -1594,49 +1604,69 @@ public class MainActivity extends Activity {
     }
 
     private void showWafSection() {
-        addPanelText("Envía <script> en un parámetro URL. Si la respuesta es 403 Forbidden o la conexión se reinicia, hay un WAF o una regla de bloqueo activo.", Color.LTGRAY);
-        addPanelButton(wafChecking ? "Probando WAF…" : "Probar WAF con <script> en la URL", v -> testWaf());
+        addPanelText("Petición directa (sin cambiar la página): línea base + 3 vectores (XSS <script>, SQLi y path traversal) en el parámetro q. Un WAF se delata por el código de bloqueo (403, 406, 429, 503…) o por su página de bloqueo en el cuerpo.", Color.LTGRAY);
+        addPanelButton(wafChecking ? "Probando WAF…" : "Probar WAF (petición directa)", v -> testWaf());
         if (lastHttpErrorSeq > 0) addPanelText("Último error HTTP en el marco principal: " + lastHttpErrorCode + " en " + shortUrl(lastHttpErrorUrl), Color.rgb(215, 220, 230));
         if (lastNetworkError != null) addPanelText("Último error de red en el marco principal: " + lastNetworkError, Color.rgb(215, 220, 230));
         if (wafResults != null) addPanelText(wafResults, Color.rgb(215, 220, 230));
     }
 
     private void testWaf() {
+        String url = webView.getUrl();
+        if (url == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
         if (wafChecking) return;
         wafChecking = true;
-        wafErrSeq = lastHttpErrorSeq;
-        wafNetSeq = lastNetworkErrorSeq;
-        armPendingTest("waf:script", "waf");
-        wafResults = "Probando <script> en la URL…";
+        // Petición directa (sin navegar el WebView): línea base + 3
+        // vectores. Un WAF se delata por el código de bloqueo o por su
+        // página de bloqueo en el cuerpo, aunque devuelva 200.
+        final String target = url;
+        final String ua = webView.getSettings().getUserAgentString();
+        wafResults = "Probando WAF (petición directa, 3 vectores)…";
+        termPrint("$ waf " + shortUrl(target), NEON_BLUE);
         renderNow();
-        String js = "(function(){var u = new URL(location.href); u.searchParams.set('q', '<script>alert(1)</script>'); location.href = u.toString();})()";
-        webView.evaluateJavascript(js, null);
-        webView.postDelayed(() -> {
-            if (wafChecking && coveragePendingTest != null && "waf".equals(coveragePendingKind)) {
-                String pending = coveragePendingTest;
-                coveragePendingTest = null;
-                coveragePendingKind = null;
-                completeWafCheck(pending);
+        new Thread(() -> {
+            String[] base = directProbe(target, ua);
+            String[][] vectors = {
+                {"XSS <script>", "<script>alert(1)</script>"},
+                {"SQLi", "' OR '1'='1"},
+                {"Traversal", "../../../../etc/passwd"}
+            };
+            java.util.ArrayList<String> blocked = new java.util.ArrayList<>();
+            java.util.ArrayList<String> suspect = new java.util.ArrayList<>();
+            for (String[] v : vectors) {
+                String reqUrl = Uri.parse(target).buildUpon().appendQueryParameter("q", v[1]).build().toString();
+                String[] res = directProbe(reqUrl, ua);
+                if (res == null) { termPrint("  " + v[0] + ": sin respuesta", Color.rgb(255, 120, 120)); continue; }
+                int code = -1;
+                try { code = Integer.parseInt(res[0]); } catch (Exception ignored) { }
+                String lower = res[1].toLowerCase(java.util.Locale.ROOT);
+                boolean blockCode = code == 403 || code == 406 || code == 409 || code == 418 || code == 419 || code == 429 || code == 501 || code == 503;
+                boolean fingerprint = lower.contains("cloudflare") || lower.contains("mod_security") || lower.contains("modsecurity") || lower.contains("akamai") || lower.contains("incapsula") || lower.contains("sucuri") || lower.contains("attention required") || lower.contains("access denied") || lower.contains("request blocked") || lower.contains("blocked by") || lower.contains("security check") || lower.contains("ray id") || lower.contains("not acceptable");
+                if (blockCode) { blocked.add(v[0] + " (HTTP " + code + ")"); termPrint("  " + v[0] + ": BLOQUEADO (HTTP " + code + ")", Color.rgb(255, 120, 120)); }
+                else if (fingerprint) { suspect.add(v[0]); termPrint("  " + v[0] + ": página de bloqueo sospechosa (HTTP " + code + ")", Color.rgb(255, 205, 100)); }
+                else termPrint("  " + v[0] + ": sin bloqueo (HTTP " + code + ")", Color.rgb(215, 220, 230));
+                try { Thread.sleep(300); } catch (InterruptedException ignored) { }
             }
-        }, 4000);
-    }
-
-    private void completeWafCheck(String key) {
-        if (!wafChecking) return;
-        wafChecking = false;
-        String result;
-        if (lastHttpErrorSeq > wafErrSeq && lastHttpErrorCode == 403) result = "WAF o bloqueo activo: la petición devolvió 403 Forbidden al enviar <script>.";
-        else if (lastHttpErrorSeq > wafErrSeq && lastHttpErrorCode >= 400) result = "La petición devolvió HTTP " + lastHttpErrorCode + " al enviar <script> (no es 403, pero la aplicación rechazó la petición).";
-        else if (lastNetworkErrorSeq > wafNetSeq) result = "Conexión interrumpida al enviar <script> (" + lastNetworkError + "): posible WAF o bloqueo a nivel de red.";
-        else result = "Sin bloqueo detectado: la página cargó con <script> en la URL (sin 403 ni corte de conexión). Eso no prueba que no haya WAF: puede filtrar sin bloquear.";
-        wafResults = result;
-        coverageResults.put(key, result);
-        coveragePendingPageKey = null;
-        if (scanRunning) {
-            addScanFinding((lastHttpErrorSeq > wafErrSeq && lastHttpErrorCode == 403) ? "[INFO] WAF activo (403 al enviar <script>)" : "[INFO] Sin bloqueo WAF detectado");
-            advanceScanForStep(scanCurrentId);
-        }
-        if (activePanel.equals("OWASP")) renderNow();
+            final String result;
+            if (!blocked.isEmpty()) result = "WAF o bloqueo activo: " + String.join(", ", blocked) + ".";
+            else if (!suspect.isEmpty()) result = "Posible WAF: " + String.join(", ", suspect) + " devolvieron una página de bloqueo sin código de bloqueo.";
+            else if (base != null && ("403".equals(base[0]) || "406".equals(base[0]) || "429".equals(base[0]) || "503".equals(base[0]))) result = "La página base ya devuelve HTTP " + base[0] + " sin payload: el sitio bloquea o limita estas peticiones.";
+            else result = "Sin bloqueo detectado en 3 vectores (XSS, SQLi, traversal). Eso no prueba que no haya WAF: puede filtrar sin bloquear.";
+            runOnUiThread(() -> {
+                wafChecking = false;
+                wafResults = result;
+                coverageResults.put("waf:script", result);
+                coveragePendingPageKey = null;
+                if (scanRunning) {
+                    if (!blocked.isEmpty()) addScanFinding("[INFO] WAF activo (" + String.join(", ", blocked) + ")");
+                    else if (!suspect.isEmpty()) addScanFinding("[INFO] Posible WAF (" + String.join(", ", suspect) + ")");
+                    else addScanFinding("[INFO] Sin bloqueo WAF detectado (3 vectores)");
+                    advanceScanIfCurrent("waf");
+                }
+                termPrint("→ " + result, Color.rgb(215, 220, 230));
+                if (activePanel.equals("OWASP")) renderNow();
+            });
+        }).start();
     }
 
     private void showCspSection() {
@@ -1658,6 +1688,12 @@ public class MainActivity extends Activity {
         cspAnalyzing = true;
         cspResults = "Pidiendo cabeceras de " + shortUrl(url) + "…";
         cookieResults = null;
+        // El User-Agent y las cookies de sesión se capturan aquí, en el
+        // hilo principal: llamar a métodos de WebView desde el hilo de
+        // fondo rompe con "A WebView method was called on thread".
+        final String ua = webView.getSettings().getUserAgentString();
+        final String sessionCookies = android.webkit.CookieManager.getInstance().getCookie(url);
+        termPrint("$ cabeceras " + shortUrl(url), NEON_BLUE);
         renderNow();
         final String target = url;
         new Thread(() -> {
@@ -1666,54 +1702,75 @@ public class MainActivity extends Activity {
             String hsts = null, xfo = null, xcto = null, referrer = null, permissions = null, server = null, poweredBy = null;
             java.util.ArrayList<String> setCookies = new java.util.ArrayList<>();
             String error = null;
-            java.net.HttpURLConnection conn = null;
-            try {
-                conn = (java.net.HttpURLConnection) new java.net.URL(target).openConnection();
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(10000);
-                conn.setRequestProperty("User-Agent", webView.getSettings().getUserAgentString());
-                conn.setInstanceFollowRedirects(true);
-                conn.connect();
-                java.util.Map<String, java.util.List<String>> headers = conn.getHeaderFields();
-                if (headers != null) {
-                    for (java.util.Map.Entry<String, java.util.List<String>> e : headers.entrySet()) {
-                        if (e.getKey() == null || e.getValue().isEmpty()) continue;
-                        String k = e.getKey().toLowerCase(java.util.Locale.ROOT);
-                        if (k.equals("content-security-policy")) csp = e.getValue().get(0);
-                        else if (k.equals("content-security-policy-report-only")) cspReportOnly = e.getValue().get(0);
-                        else if (k.equals("set-cookie")) setCookies.addAll(e.getValue());
-                        else if (k.equals("strict-transport-security")) hsts = e.getValue().get(0);
-                        else if (k.equals("x-frame-options")) xfo = e.getValue().get(0);
-                        else if (k.equals("x-content-type-options")) xcto = e.getValue().get(0);
-                        else if (k.equals("referrer-policy")) referrer = e.getValue().get(0);
-                        else if (k.equals("permissions-policy")) permissions = e.getValue().get(0);
-                        else if (k.equals("server")) server = e.getValue().get(0);
-                        else if (k.equals("x-powered-by")) poweredBy = e.getValue().get(0);
+            int code = -1;
+            // Cadena de redirecciones manual (máx. 5 saltos): se recogen
+            // las Set-Cookie de cada salto y las cabeceras de seguridad de
+            // la respuesta final (con fallback a saltos anteriores).
+            String current = target;
+            for (int hop = 0; hop <= 5; hop++) {
+                java.net.HttpURLConnection conn = null;
+                try {
+                    conn = (java.net.HttpURLConnection) new java.net.URL(current).openConnection();
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(6000);
+                    conn.setRequestProperty("User-Agent", ua);
+                    if (sessionCookies != null && !sessionCookies.isEmpty()) conn.setRequestProperty("Cookie", sessionCookies);
+                    conn.setInstanceFollowRedirects(false);
+                    code = conn.getResponseCode();
+                    java.util.Map<String, java.util.List<String>> headers = conn.getHeaderFields();
+                    if (headers != null) {
+                        for (java.util.Map.Entry<String, java.util.List<String>> e : headers.entrySet()) {
+                            if (e.getKey() == null || e.getValue().isEmpty()) continue;
+                            String k = e.getKey().toLowerCase(java.util.Locale.ROOT);
+                            if (k.equals("content-security-policy") && csp == null) csp = e.getValue().get(0);
+                            else if (k.equals("content-security-policy-report-only") && cspReportOnly == null) cspReportOnly = e.getValue().get(0);
+                            else if (k.equals("set-cookie")) setCookies.addAll(e.getValue());
+                            else if (k.equals("strict-transport-security") && hsts == null) hsts = e.getValue().get(0);
+                            else if (k.equals("x-frame-options") && xfo == null) xfo = e.getValue().get(0);
+                            else if (k.equals("x-content-type-options") && xcto == null) xcto = e.getValue().get(0);
+                            else if (k.equals("referrer-policy") && referrer == null) referrer = e.getValue().get(0);
+                            else if (k.equals("permissions-policy") && permissions == null) permissions = e.getValue().get(0);
+                            else if (k.equals("server") && server == null) server = e.getValue().get(0);
+                            else if (k.equals("x-powered-by") && poweredBy == null) poweredBy = e.getValue().get(0);
+                        }
                     }
+                    String loc = conn.getHeaderField("Location");
+                    if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && loc != null && hop < 5) {
+                        try { current = new java.net.URL(new java.net.URL(current), loc).toString(); } catch (Exception e) { break; }
+                        conn.disconnect();
+                        continue;
+                    }
+                    try { java.io.InputStream in = conn.getInputStream(); if (in != null) { byte[] b = new byte[4096]; int read, total = 0; while ((read = in.read(b)) != -1 && total < 64 * 1024) total += read; in.close(); } } catch (Exception ignored) { }
+                    break;
+                } catch (Exception e) {
+                    error = e.getMessage();
+                    break;
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-                try { java.io.InputStream in = conn.getInputStream(); byte[] b = new byte[4096]; while (in.read(b) != -1) { } in.close(); } catch (Exception ignored) { }
-            } catch (Exception e) {
-                error = e.getMessage();
-            } finally {
-                if (conn != null) conn.disconnect();
             }
             final String cspFinal = csp;
             final String cspRoFinal = cspReportOnly;
             final java.util.ArrayList<String> cookiesFinal = setCookies;
             final String errorFinal = error;
+            final int codeFinal = code;
             final String securityFinal = buildSecurityHeadersResult(hsts, xfo, xcto, referrer, permissions, server, poweredBy, error);
             runOnUiThread(() -> {
                 cspAnalyzing = false;
                 cspResults = buildCspResult(cspFinal, cspRoFinal, errorFinal);
                 cookieResults = buildCookieResult(cookiesFinal, errorFinal);
                 securityHeadersResults = securityFinal;
+                if (errorFinal == null) termPrint("→ HTTP " + codeFinal + " · CSP " + (cspFinal == null ? "ausente" : "presente") + " · cookies: " + cookiesFinal.size(), Color.rgb(215, 220, 230));
+                else termPrint("→ error: " + errorFinal, Color.rgb(255, 120, 120));
                 if (scanRunning) {
                     if (cspResults != null && (cspResults.contains("Sin CSP") || cspResults.contains("unsafe-inline") || cspResults.contains("unsafe-eval"))) addScanFinding("[MEDIO] CSP débil o ausente (ver sección CSP)");
                     if (cookieResults != null && cookieResults.contains("HttpOnly: NO")) addScanFinding("[MEDIO] Hay cookies sin HttpOnly (ver sección Cookies)");
+                    if (cookieResults != null && cookieResults.contains("Secure: NO")) addScanFinding("[MEDIO] Hay cookies sin Secure (ver sección Cookies)");
+                    if (cookieResults != null && cookieResults.contains("SameSite: sin SameSite")) addScanFinding("[BAJO] Hay cookies sin SameSite (ver sección Cookies)");
                     if (securityFinal != null && securityFinal.contains("Strict-Transport-Security: ausente")) addScanFinding("[MEDIO] Falta Strict-Transport-Security");
                     if (securityFinal != null && securityFinal.contains("X-Frame-Options: ausente")) addScanFinding("[MEDIO] Falta X-Frame-Options (clickjacking)");
                     if (securityFinal != null && securityFinal.contains("X-Content-Type-Options: ausente")) addScanFinding("[MEDIO] Falta X-Content-Type-Options");
-                    advanceScanForStep(scanCurrentId);
+                    advanceScanIfCurrent("headers");
                 }
                 if (activePanel.equals("OWASP")) renderNow();
             });
@@ -1961,11 +2018,13 @@ public class MainActivity extends Activity {
         String url = buildRepeaterUrl(rawUrl.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*") ? rawUrl : "https://" + rawUrl);
         repeaterSending = true;
         repeaterResult = "Enviando " + method + " " + shortUrl(url) + "…";
+        termPrint("$ " + method + " " + shortUrl(url), NEON_BLUE);
         renderNow();
         final String fMethod = method;
         final String fUrl = url;
         final String fHeaders = repeaterHeaders == null ? "" : repeaterHeaders;
         final String fBody = repeaterBody == null ? "" : repeaterBody;
+        final String fUa = webView.getSettings().getUserAgentString();
         new Thread(() -> {
             long start = System.currentTimeMillis();
             String result;
@@ -1981,7 +2040,7 @@ public class MainActivity extends Activity {
                     int colon = line.indexOf(':');
                     if (colon > 0) headers.put(line.substring(0, colon).trim(), line.substring(colon + 1).trim());
                 }
-                if (!hasHeader(headers, "User-Agent")) headers.put("User-Agent", webView.getSettings().getUserAgentString());
+                if (!hasHeader(headers, "User-Agent")) headers.put("User-Agent", fUa);
                 if (!hasHeader(headers, "Cookie")) {
                     String cookies = android.webkit.CookieManager.getInstance().getCookie(fUrl);
                     if (cookies != null && !cookies.isEmpty()) headers.put("Cookie", cookies);
@@ -2040,6 +2099,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 repeaterSending = false;
                 repeaterResult = finalResult;
+                termPrint("→ " + finalResult.split("\n")[0], finalResult.startsWith("HTTP 2") || finalResult.startsWith("HTTP 3") ? Color.rgb(105, 205, 150) : Color.rgb(255, 120, 120));
                 if (activePanel.equals("REPETIDOR")) renderNow();
             });
         }).start();
@@ -2565,6 +2625,8 @@ public class MainActivity extends Activity {
         crawlStatus = "Rastreando " + shortUrl(start) + "…";
         renderNow();
         final String startUrl = start;
+        final String ua = webView.getSettings().getUserAgentString();
+        termPrint("$ mapa " + shortUrl(startUrl), NEON_BLUE);
         new Thread(() -> {
             java.util.LinkedHashSet<String> visited = new java.util.LinkedHashSet<>();
             java.util.ArrayDeque<String[]> queue = new java.util.ArrayDeque<>();
@@ -2585,7 +2647,7 @@ public class MainActivity extends Activity {
                     conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
                     conn.setConnectTimeout(6000);
                     conn.setReadTimeout(8000);
-                    conn.setRequestProperty("User-Agent", webView.getSettings().getUserAgentString());
+                    conn.setRequestProperty("User-Agent", ua);
                     conn.setInstanceFollowRedirects(true);
                     code = conn.getResponseCode();
                     java.io.InputStream in;
@@ -2603,6 +2665,7 @@ public class MainActivity extends Activity {
                 final String fUrl = url;
                 runOnUiThread(() -> {
                     crawlResults.add(new String[]{fUrl, fCode < 0 ? "sin respuesta" : ("HTTP " + fCode)});
+                    termPrint("  " + fUrl + " → " + (fCode < 0 ? "sin respuesta" : ("HTTP " + fCode)), fCode == 200 ? Color.rgb(215, 220, 230) : Color.rgb(255, 205, 100));
                     crawlStatus = "Rastreadas " + crawlResults.size() + " URLs…";
                     if (activePanel.equals("RECON")) renderNow();
                 });
@@ -2623,6 +2686,7 @@ public class MainActivity extends Activity {
             crawlRunning = false;
             runOnUiThread(() -> {
                 crawlStatus = "Rastreo terminado: " + crawlResults.size() + " URLs del dominio " + fHost + ".";
+                termPrint("$ mapa terminado: " + crawlResults.size() + " URLs", Color.rgb(105, 205, 150));
                 if (activePanel.equals("RECON")) renderNow();
             });
         }).start();
@@ -2642,6 +2706,8 @@ public class MainActivity extends Activity {
         techResults = "Analizando " + shortUrl(url) + "…";
         renderNow();
         final String target = url;
+        final String ua = webView.getSettings().getUserAgentString();
+        termPrint("$ tecnologias " + shortUrl(target), NEON_BLUE);
         new Thread(() -> {
             String server = null, poweredBy = null, generator = null;
             java.util.ArrayList<String> libs = new java.util.ArrayList<>();
@@ -2651,7 +2717,7 @@ public class MainActivity extends Activity {
                 conn = (java.net.HttpURLConnection) new java.net.URL(target).openConnection();
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(10000);
-                conn.setRequestProperty("User-Agent", webView.getSettings().getUserAgentString());
+                conn.setRequestProperty("User-Agent", ua);
                 conn.setInstanceFollowRedirects(true);
                 conn.connect();
                 java.util.Map<String, java.util.List<String>> headers = conn.getHeaderFields();
@@ -2704,6 +2770,7 @@ public class MainActivity extends Activity {
                     out.append("• Librerías/CMS: ").append(fLibs.isEmpty() ? "ninguna detectada" : String.join(", ", fLibs));
                     techResults = out.toString();
                 }
+                termPrint("→ " + (fError != null ? ("error: " + fError) : ("Server: " + (fServer == null ? "?" : fServer) + " · " + (fLibs.isEmpty() ? "sin librerías" : String.join(", ", fLibs)))), fError != null ? Color.rgb(255, 120, 120) : Color.rgb(215, 220, 230));
                 if (activePanel.equals("RECON")) renderNow();
             });
         }).start();
@@ -2794,6 +2861,7 @@ public class MainActivity extends Activity {
         }
         addPanelText("Base: " + (repeaterMethod == null || repeaterMethod.trim().isEmpty() ? "GET" : repeaterMethod.trim()) + " " + shortUrl(intruderBaseUrl()), Color.LTGRAY);
         addPanelButton(intruderRunning ? "Detener ataque" : "Iniciar ataque", v -> { if (intruderRunning) intruderRunning = false; else runIntruder(); });
+        addPanelButton("Ver en Terminal", v -> { activePanel = "TERMINAL"; renderNow(); });
         if (intruderStatus != null) addPanelText(intruderStatus, Color.WHITE);
         if (!intruderResults.isEmpty()) {
             StringBuilder out = new StringBuilder("Resultados (base: HTTP " + intruderBaselineStatus + " · " + intruderBaselineLength + " B):\n");
@@ -2901,7 +2969,7 @@ public class MainActivity extends Activity {
                 int colon = line.indexOf(':');
                 if (colon > 0) headers.put(line.substring(0, colon).trim(), line.substring(colon + 1).trim());
             }
-            if (!hasHeader(headers, "User-Agent")) headers.put("User-Agent", webView.getSettings().getUserAgentString());
+            if (!hasHeader(headers, "User-Agent")) headers.put("User-Agent", intruderUa == null ? "BrowserDebug" : intruderUa);
             if (!hasHeader(headers, "Cookie")) {
                 String cookies = android.webkit.CookieManager.getInstance().getCookie(url);
                 if (cookies != null && !cookies.isEmpty()) headers.put("Cookie", cookies);
@@ -2967,9 +3035,11 @@ public class MainActivity extends Activity {
         intruderStatus = "Atacando «" + targetParam + "» con " + payloads.size() + " payloads…";
         renderNow();
         final java.util.ArrayList<String> fPayloads = payloads;
+        final String base = intruderBaseUrl();
+        intruderUa = webView.getSettings().getUserAgentString();
         new Thread(() -> {
-            String base = intruderBaseUrl();
             int[] baseRes = intruderSend(base, targetParam, null);
+            termPrint("$ intruso «" + targetParam + "» · " + fPayloads.size() + " payloads → " + shortUrl(base), NEON_BLUE);
             intruderBaselineStatus = baseRes[0];
             intruderBaselineLength = baseRes[1];
             runOnUiThread(() -> { if (activePanel.equals("REPETIDOR")) renderNow(); });
@@ -2984,6 +3054,7 @@ public class MainActivity extends Activity {
                 if (lower.contains("root:") && lower.contains("/bin/bash")) flags.add("TRAVERSAL");
                 if (res[0] != intruderBaselineStatus || res[1] != intruderBaselineLength) flags.add("≠ base");
                 final String row = (i + 1) + ". " + (flags.isEmpty() ? "" : ("[" + String.join(" ", flags) + "] ")) + shortPayload(payload) + " → HTTP " + res[0] + " · " + res[1] + " B · " + res[2] + " ms";
+                termPrint("$ fuzz " + row, flags.isEmpty() ? Color.rgb(215, 220, 230) : Color.rgb(255, 205, 100));
                 final int fi = i;
                 runOnUiThread(() -> {
                     intruderResults.add(new String[]{row});
@@ -2999,12 +3070,18 @@ public class MainActivity extends Activity {
             intruderRunning = false;
             runOnUiThread(() -> {
                 intruderStatus = "Ataque terminado: " + intruderResults.size() + " peticiones, " + intruderFindings.size() + " hallazgos.";
+                termPrint("$ intruso terminado: " + intruderResults.size() + " peticiones, " + intruderFindings.size() + " hallazgos", Color.rgb(105, 205, 150));
                 if (activePanel.equals("REPETIDOR")) renderNow();
             });
         }).start();
     }
 
     private void runScanProbes(String kind) {
+        String url = webView.getUrl();
+        if (url == null) { if (scanRunning) advanceScanIfCurrent(kind); return; }
+        final String target = url;
+        final String ua = webView.getSettings().getUserAgentString();
+        termPrint("$ sonda " + kind + " → " + shortUrl(target), NEON_BLUE);
         new Thread(() -> {
             java.util.ArrayList<String> targets = new java.util.ArrayList<>();
             for (String p : coverageGetParams) targets.add("get:" + p);
@@ -3014,34 +3091,33 @@ public class MainActivity extends Activity {
             }
             java.util.ArrayList<String> found = new java.util.ArrayList<>();
             int tested = 0;
-            for (String target : targets) {
+            for (String target2 : targets) {
                 if (tested >= 2) break;
                 tested++;
                 if (kind.equals("sqli")) {
-                    String r1 = probeOnce(target, "'", "sqli");
+                    String r1 = probeOnce(target2, "'", "sqli", target, ua);
                     if (r1 != null) found.add(r1);
-                    String r2 = probeOnce(target, "' OR '1'='1", "sqli");
+                    String r2 = probeOnce(target2, "' OR '1'='1", "sqli", target, ua);
                     if (r2 != null) found.add(r2);
                 } else if (kind.equals("traversal")) {
-                    String r = probeOnce(target, "../../../../etc/passwd", "traversal");
+                    String r = probeOnce(target2, "../../../../etc/passwd", "traversal", target, ua);
                     if (r != null) found.add(r);
                 } else if (kind.equals("redirect")) {
-                    String r = probeOnce(target, "https://example.com", "redirect");
+                    String r = probeOnce(target2, "https://example.com", "redirect", target, ua);
                     if (r != null) found.add(r);
                 }
                 try { Thread.sleep(300); } catch (InterruptedException ignored) { }
             }
             final java.util.ArrayList<String> fFound = found;
             runOnUiThread(() -> {
-                for (String f : fFound) addScanFinding(f);
-                if (scanRunning) advanceScanForStep(scanCurrentId);
+                for (String f : fFound) { addScanFinding(f); termPrint("→ " + f, Color.rgb(255, 205, 100)); }
+                if (fFound.isEmpty()) termPrint("→ " + kind + ": sin hallazgos", Color.rgb(215, 220, 230));
+                if (scanRunning) advanceScanIfCurrent(kind);
             });
         }).start();
     }
 
-    private String probeOnce(String target, String payload, String kind) {
-        String url = webView.getUrl();
-        if (url == null) return null;
+    private String probeOnce(String target, String payload, String kind, String url, String ua) {
         try {
             String method = "GET";
             String reqUrl = url;
@@ -3060,7 +3136,7 @@ public class MainActivity extends Activity {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(10000);
             conn.setRequestMethod(method);
-            conn.setRequestProperty("User-Agent", webView.getSettings().getUserAgentString());
+            conn.setRequestProperty("User-Agent", ua);
             if (kind.equals("redirect")) conn.setInstanceFollowRedirects(false);
             else conn.setInstanceFollowRedirects(true);
             if (bodyBytes.length > 0) {
@@ -3261,6 +3337,171 @@ public class MainActivity extends Activity {
         return "<img src=x onerror=alert(document.domain)>";
     }
 
+    // ---------- Terminal de ejecución (v3.2) ----------
+    private void termPrint(String text, int color) {
+        synchronized (terminalLines) {
+            terminalLines.add(text);
+            terminalColors.add(color);
+            while (terminalLines.size() > 200) { terminalLines.remove(0); terminalColors.remove(0); }
+        }
+        runOnUiThread(() -> {
+            if (terminalView != null) {
+                terminalView.append(text + "\n");
+                if (panelScroll != null) panelScroll.post(() -> panelScroll.fullScroll(View.FOCUS_DOWN));
+            } else if (activePanel.equals("TERMINAL")) renderNow();
+        });
+    }
+
+    private void showTerminalPanel() {
+        addPanelText("Terminal · ejecución", NEON_BLUE_HEADING);
+        addPanelText("Cada envío de la app deja aquí su línea: tecnologías, cabeceras, WAF, Intruso (fuzzing), sondeos del escaneo y pruebas de parámetros. «Ejecutar secuencia» los corre todos seguidos sobre la página actual.", Color.LTGRAY);
+        addPanelButton(terminalRunning ? "Ejecutando secuencia…" : "▶ Ejecutar secuencia", v -> runTerminalSequence());
+        addPanelButton("Limpiar terminal", v -> { synchronized (terminalLines) { terminalLines.clear(); terminalColors.clear(); } if (terminalView != null) terminalView.setText(""); renderNow(); });
+        terminalView = new android.widget.TextView(this);
+        terminalView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        terminalView.setTextSize(12);
+        terminalView.setTextColor(Color.rgb(215, 220, 230));
+        terminalView.setBackgroundColor(Color.rgb(5, 8, 13));
+        terminalView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        synchronized (terminalLines) {
+            if (terminalLines.isEmpty()) {
+                sb.append("$ browserdebug --terminal\nToca «Ejecutar secuencia» para correr tecnologías, cabeceras, WAF y pruebas de parámetros sobre la página actual.");
+            } else {
+                for (int i = 0; i < terminalLines.size(); i++) {
+                    int start = sb.length();
+                    sb.append(terminalLines.get(i)).append("\n");
+                    sb.setSpan(new android.text.style.ForegroundColorSpan(terminalColors.get(i)), start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+            }
+        }
+        terminalView.setText(sb);
+        panelContent.addView(terminalView, new LinearLayout.LayoutParams(-1, -2));
+        if (panelScroll != null) panelScroll.post(() -> panelScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void runTerminalSequence() {
+        String url = webView.getUrl();
+        if (url == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        if (terminalRunning) return;
+        terminalRunning = true;
+        final String target = url;
+        final String ua = webView.getSettings().getUserAgentString();
+        termPrint("$ secuencia " + shortUrl(target), NEON_BLUE);
+        renderNow();
+        new Thread(() -> {
+            runOnUiThread(() -> detectTech());
+            waitTerminalFlag(0);
+            runOnUiThread(() -> analyzeHeaders());
+            waitTerminalFlag(1);
+            runOnUiThread(() -> testWaf());
+            waitTerminalFlag(2);
+            testParamsTerminal(target, ua);
+            runOnUiThread(() -> {
+                terminalRunning = false;
+                termPrint("$ secuencia terminada", Color.rgb(105, 205, 150));
+                if (activePanel.equals("TERMINAL")) renderNow();
+            });
+        }).start();
+    }
+
+    private void waitTerminalFlag(int which) {
+        long deadline = System.currentTimeMillis() + 30000;
+        while (System.currentTimeMillis() < deadline) {
+            try { Thread.sleep(300); } catch (InterruptedException ignored) { return; }
+            boolean done = which == 0 ? !techAnalyzing : which == 1 ? !cspAnalyzing : !wafChecking;
+            if (done) return;
+        }
+    }
+
+    // Pruebas de parámetros (v3.2): para cada parámetro GET de la URL
+    // actual envía el canario, un XSS y un SQLi y registra si se refleja
+    // o si aparece un error de base de datos. Se ejecuta en la terminal.
+    private void testParamsTerminal(String baseUrl, String ua) {
+        java.util.Set<String> names = Uri.parse(baseUrl).getQueryParameterNames();
+        if (names == null || names.isEmpty()) {
+            termPrint("→ sin parámetros GET en la URL actual", Color.LTGRAY);
+            return;
+        }
+        String token = canaryToken == null || canaryToken.trim().isEmpty() ? "testxss9988" : canaryToken.trim();
+        int tested = 0;
+        for (String name : names) {
+            if (tested >= 6) break;
+            tested++;
+            final String fName = name;
+            termPrint("$ param «" + name + "»", NEON_BLUE);
+            String[] r1 = directProbe(urlWithParam(baseUrl, name, token), ua);
+            if (r1 != null && (r1[1].contains(token) || r1[1].contains(Uri.encode(token)))) {
+                termPrint("  canario REFLEJADO en «" + name + "» (HTTP " + r1[0] + ")", Color.rgb(255, 205, 100));
+                runOnUiThread(() -> addScanFinding("[ALTO] Parámetro «" + fName + "» refleja el canario (terminal)"));
+            } else termPrint("  canario: sin reflejo en «" + name + "»" + (r1 == null ? " (sin respuesta)" : " (HTTP " + r1[0] + ")"), Color.rgb(215, 220, 230));
+            String xss = "<img src=x onerror=alert(document.domain)>";
+            String[] r2 = directProbe(urlWithParam(baseUrl, name, xss), ua);
+            if (r2 != null && (r2[1].contains(xss) || r2[1].contains(Uri.encode(xss)))) {
+                termPrint("  XSS REFLEJADO en «" + name + "» (HTTP " + r2[0] + ")", Color.rgb(255, 120, 120));
+                runOnUiThread(() -> addScanFinding("[ALTO] Parámetro «" + fName + "» refleja XSS (terminal)"));
+            } else termPrint("  XSS: sin reflejo en «" + name + "»" + (r2 == null ? " (sin respuesta)" : " (HTTP " + r2[0] + ")"), Color.rgb(215, 220, 230));
+            String[] r3 = directProbe(urlWithParam(baseUrl, name, "' OR '1'='1"), ua);
+            if (r3 != null && containsSqlError(r3[1].toLowerCase(java.util.Locale.ROOT))) {
+                termPrint("  SQLi: ERROR SQL en «" + name + "» (HTTP " + r3[0] + ")", Color.rgb(255, 120, 120));
+                runOnUiThread(() -> addScanFinding("[ALTO] Posible SQLi en «" + fName + "» (terminal, error de base de datos)"));
+            } else termPrint("  SQLi: sin error en «" + name + "»" + (r3 == null ? " (sin respuesta)" : " (HTTP " + r3[0] + ")"), Color.rgb(215, 220, 230));
+            try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+        }
+    }
+
+    private String urlWithParam(String baseUrl, String name, String value) {
+        Uri u = Uri.parse(baseUrl);
+        android.net.Uri.Builder b = u.buildUpon().clearQuery();
+        for (String n : u.getQueryParameterNames()) {
+            if (n.equals(name)) continue;
+            b.appendQueryParameter(n, u.getQueryParameter(n));
+        }
+        b.appendQueryParameter(name, value);
+        return b.build().toString();
+    }
+
+    // Petición GET directa (sin WebView): devuelve {código, cuerpo} o
+    // null si no hay respuesta. La usan el WAF forzado y las pruebas de
+    // parámetros de la terminal.
+    private String[] directProbe(String urlStr, String ua) {
+        java.net.HttpURLConnection conn = null;
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(8000);
+            conn.setRequestProperty("User-Agent", ua);
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            java.io.InputStream in;
+            try { in = conn.getInputStream(); } catch (Exception e) { in = conn.getErrorStream(); }
+            String body = "";
+            if (in != null) {
+                java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192];
+                int read, total = 0;
+                while ((read = in.read(chunk)) != -1 && total < 32 * 1024) { buf.write(chunk, 0, read); total += read; }
+                in.close();
+                body = new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+            return new String[]{String.valueOf(code), body};
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // Avanza el escaneo solo si el paso que terminó es el que está en
+    // curso: así una comprobación tardía no salta el paso siguiente.
+    private void advanceScanIfCurrent(String step) {
+        if (!scanRunning) return;
+        if (scanStepIndex <= 0) return;
+        if (scanStepIndex - 1 >= scanSteps.size()) return;
+        if (!scanSteps.get(scanStepIndex - 1).equals(step)) return;
+        advanceScanForStep(scanCurrentId);
+    }
+
     private void analyzeJsBundles() {
         String js = "JSON.stringify((function(){"
                 + "var list = performance.getEntriesByType('resource').filter(function(e){"
@@ -3357,7 +3598,7 @@ public class MainActivity extends Activity {
         synchronized (records) { for (String record : records) out.append(record).append("\n\n"); }
         Intent intent = new Intent(Intent.ACTION_SEND); intent.setType("text/plain"); intent.putExtra(Intent.EXTRA_SUBJECT, "Debug Browser - " + activePanel); intent.putExtra(Intent.EXTRA_TEXT, out.toString()); startActivity(Intent.createChooser(intent, "Exportar registros"));
     }
-    private Button button(String text) { Button b=new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setAllCaps(false); b.setPadding(0,0,0,0); return b; }
+    private Button button(String text) { Button b=new Button(this); b.setText(text); b.setTextColor(Color.WHITE); b.setBackgroundColor(Color.rgb(27, 42, 58)); b.setAllCaps(false); b.setPadding(0,0,0,0); return b; }
     private int dp(int value) { return (int)(value*getResources().getDisplayMetrics().density+0.5f); }
     @Override public void onBackPressed() { if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed(); }
     @Override protected void onDestroy() { uiHandler.removeCallbacks(renderRunnable); renderPending = false; if (cdpNetworkClient != null) cdpNetworkClient.stop(); if (webView != null) webView.destroy(); super.onDestroy(); }
