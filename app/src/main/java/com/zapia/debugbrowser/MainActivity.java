@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -49,6 +50,21 @@ public class MainActivity extends Activity {
     private LinearLayout panelContent;
     private TextView status;
     private String activePanel = "CONSOLA";
+    // Paleta azul neón (v3.1): un solo sitio para los colores de la barra
+    // de herramientas y de los títulos de sección de las herramientas.
+    // NEON_BLUE es el acento principal; la pestaña activa lleva fondo
+    // neón con texto casi negro (#04121F) para que el contraste sea alto
+    // y el texto siga legible. Las inactivas usan azul grisáceo (#7FB8E6)
+    // sobre el azul profundo de la barra (#0A1628). El fondo general de
+    // la app se mantiene en #14171D y los colores semánticos (rojo de
+    // error, verde de OK, ámbar de aviso, gris de texto) no cambian.
+    private static final int NEON_BLUE = Color.parseColor("#00E5FF");
+    private static final int NEON_BLUE_ELECTRIC = Color.parseColor("#00BFFF");
+    private static final int NEON_TOOLBAR_BG = Color.parseColor("#0A1628");
+    private static final int NEON_BLUE_INACTIVE = Color.parseColor("#7FB8E6");
+    private static final int NEON_BLUE_ON_NEON = Color.parseColor("#04121F");
+    private static final int NEON_BLUE_HEADING = Color.parseColor("#00E5FF");
+    private final java.util.LinkedHashMap<String, Button> toolButtons = new java.util.LinkedHashMap<>();
     private final List<String> consoleRecords = new ArrayList<>();
     private final List<String> networkRecords = new ArrayList<>();
     private final List<String> cdpNetworkRecords = new ArrayList<>();
@@ -311,7 +327,7 @@ public class MainActivity extends Activity {
         bar.addView(back, new LinearLayout.LayoutParams(dp(38), dp(44))); bar.addView(forward, new LinearLayout.LayoutParams(dp(38), dp(44))); bar.addView(address, new LinearLayout.LayoutParams(0, dp(44), 1)); bar.addView(go, new LinearLayout.LayoutParams(dp(44), dp(44))); root.addView(bar);
 
         webView = new WebView(this); root.addView(webView, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout tools = new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL); tools.setPadding(dp(3), 0, dp(3), 0); tools.setBackgroundColor(Color.rgb(15,17,21));
+        LinearLayout tools = new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL); tools.setPadding(dp(3), 0, dp(3), 0); tools.setBackgroundColor(NEON_TOOLBAR_BG);
         addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "REPETIDOR", "Repetidor");
         addTool(tools, "OWASP", "OWASP"); addTool(tools, "JS", "JS y bundles"); addTool(tools, "RECON", "Recon");
         addTool(tools, "VPN", "VPN"); addTool(tools, "REPORTE", "Reporte");
@@ -334,8 +350,31 @@ public class MainActivity extends Activity {
     }
 
     private void addTool(LinearLayout row, String key, String label) {
-        Button b = button(label); b.setTextSize(10); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); renderNow(); });
+        Button b = button(label); b.setTextSize(10); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); paintToolButtons(); renderNow(); });
+        toolButtons.put(key, b);
         row.addView(b, new LinearLayout.LayoutParams(dp(92), dp(38)));
+        paintToolButtons();
+    }
+
+    // Pinta la barra de herramientas con la paleta azul neón: la pestaña
+    // activa lleva fondo neón #00E5FF con texto casi negro #04121F en
+    // negrita; las inactivas, fondo azul profundo #0A1628 con texto azul
+    // grisáceo #7FB8E6. Se llama al crear cada botón y al cambiar de
+    // pestaña, porque renderPanel() solo repinta el contenido del panel.
+    private void paintToolButtons() {
+        for (java.util.Map.Entry<String, Button> e : toolButtons.entrySet()) {
+            Button b = e.getValue();
+            if (b == null) continue;
+            if (e.getKey().equals(activePanel)) {
+                b.setBackgroundColor(NEON_BLUE);
+                b.setTextColor(NEON_BLUE_ON_NEON);
+                b.setTypeface(Typeface.DEFAULT_BOLD);
+            } else {
+                b.setBackgroundColor(NEON_TOOLBAR_BG);
+                b.setTextColor(NEON_BLUE_INACTIVE);
+                b.setTypeface(Typeface.DEFAULT);
+            }
+        }
     }
 
     private void navigate(String raw) {
@@ -423,7 +462,7 @@ public class MainActivity extends Activity {
                 addPanelText("CDP aún no ha recibido eventos de Network.", Color.LTGRAY);
                 return;
             }
-            addPanelText("Eventos CDP Network · " + cdpNetworkRecords.size(), Color.rgb(105, 205, 255));
+            addPanelText("Eventos CDP Network · " + cdpNetworkRecords.size(), NEON_BLUE_HEADING);
             int shown = 0;
             for (int i = cdpNetworkRecords.size() - 1; i >= 0 && shown < MAX_RENDERED_ROWS; i--) {
                 addPanelText(cdpNetworkRecords.get(i), Color.rgb(215, 220, 230));
@@ -434,7 +473,7 @@ public class MainActivity extends Activity {
     }
 
     private void showToolView(String title, String state, String description, String metricOne, String metricTwo, String metricThree) {
-        addPanelText(title + "   •   " + state, Color.rgb(105, 205, 255));
+        addPanelText(title + "   •   " + state, NEON_BLUE_HEADING);
         addPanelText(description, Color.LTGRAY);
         // La animación es decorativa: si falla, el panel se muestra sin ella.
         if (state.equals("CAPTURANDO") || state.equals("PENDIENTE CDP") || state.equals("NORMAL")) {
@@ -483,7 +522,7 @@ public class MainActivity extends Activity {
     private static final String WARP_PACKAGE = "com.cloudflare.onedotonedotonedotone";
 
     private void showVpnPanel() {
-        addPanelText("VPN y Zero Trust", Color.rgb(105, 205, 255));
+        addPanelText("VPN y Zero Trust", NEON_BLUE_HEADING);
         addPanelText("BrowserDebug usa las apps oficiales como túnel; aquí solo se controla y se comprueba su estado.", Color.LTGRAY);
 
         addPanelText("Tailscale", Color.WHITE);
@@ -561,7 +600,7 @@ public class MainActivity extends Activity {
     // transferido y duración). La expresión escrita se conserva en
     // jsExpression porque el panel se reconstruye en cada repintado.
     private void showJsPanel() {
-        addPanelText("JavaScript y bundles", Color.rgb(105, 205, 255));
+        addPanelText("JavaScript y bundles", NEON_BLUE_HEADING);
         addPanelText("Evalúa JavaScript en la página actual y revisa los bundles JS que cargó.", Color.LTGRAY);
 
         addPanelText("Resolver JavaScript", Color.WHITE);
@@ -894,7 +933,7 @@ public class MainActivity extends Activity {
     // del teléfono (InetAddress) en un hilo aparte; cada host se despliega
     // con sus IPs y se conserva entre repintados.
     private void showDnsPanel() {
-        addPanelText("DNS · dominio y host", Color.rgb(105, 205, 255));
+        addPanelText("DNS · dominio y host", NEON_BLUE_HEADING);
         String pageHost = currentPageHost();
         addPanelText(pageHost == null ? "Carga una página para ver su dominio." : "Dominio actual: " + pageHost, Color.LTGRAY);
         addPanelButton(dnsResolving ? "Resolviendo DNS…" : "Resolver DNS", v -> resolveDns());
@@ -964,7 +1003,7 @@ public class MainActivity extends Activity {
     // y los resultados se conservan entre repintados; la cobertura es por
     // página (origen + ruta) y se limpia al navegar a otra página.
     private void showOwaspPanel() {
-        addPanelText("OWASP · pruebas XSS", Color.rgb(105, 205, 255));
+        addPanelText("OWASP · pruebas XSS", NEON_BLUE_HEADING);
         addPanelText("Escaneo automático, cobertura, canarios, autollenado, caracteres críticos, WAF, CSP y cookies. Toca cada sección para desplegarla.", Color.LTGRAY);
         owaspSection("SCAN", "Escaneo automático");
         if (owaspExpanded.contains("SCAN")) showScanSection();
@@ -1094,7 +1133,7 @@ public class MainActivity extends Activity {
         int total = formTotal + getTotal + cookieTotal + jsonTotal + 2;
         int tested = formTested + getTested + cookieTested + jsonTested + headerTested;
         addPanelText("Cobertura total: " + tested + "/" + total + " puntos probados (" + percent(tested, total) + "%)", Color.WHITE);
-        addPanelText(coverageBar(tested, total), Color.rgb(105, 205, 255));
+        addPanelText(coverageBar(tested, total), NEON_BLUE_HEADING);
         addPanelText("Formularios: " + formTested + "/" + formTotal + " campos  •  Parámetros GET: " + getTested + "/" + getTotal
                 + "  •  Cuerpos POST: " + postTested + "/" + postTotal
                 + "  •  Cabeceras: " + headerTested + "/2 (User-Agent, Referer)"
@@ -1787,7 +1826,7 @@ public class MainActivity extends Activity {
     }
 
     private void showRepeaterPanel() {
-        addPanelText("Repetidor · estilo Burp", Color.rgb(105, 205, 255));
+        addPanelText("Repetidor · estilo Burp", NEON_BLUE_HEADING);
         addPanelText("Edita una petición y reenvíala. Sale directa desde el teléfono, con las cookies de la sesión del WebView y su User-Agent, salvo que los cambies en las cabeceras.", Color.LTGRAY);
         addPanelButton(repeaterView.equals("rep") ? "● Repetidor" : "Repetidor", v -> { repeaterView = "rep"; renderNow(); });
         addPanelButton(repeaterView.equals("int") ? "● Intruso" : "Intruso", v -> { repeaterView = "int"; renderNow(); });
@@ -2490,7 +2529,7 @@ public class MainActivity extends Activity {
     }
 
     private void showReconPanel() {
-        addPanelText("Recon · reconocimiento del sitio", Color.rgb(105, 205, 255));
+        addPanelText("Recon · reconocimiento del sitio", NEON_BLUE_HEADING);
         addPanelText("DNS, mapa del sitio, tecnologías y almacenamiento. Toca cada sección para desplegarla.", Color.LTGRAY);
         reconSection("DNS", "DNS · dominio y hosts");
         if (reconExpanded.contains("DNS")) showDnsPanel();
@@ -2671,7 +2710,7 @@ public class MainActivity extends Activity {
     }
 
     private void showReportPanel() {
-        addPanelText("Reporte · hallazgos", Color.rgb(105, 205, 255));
+        addPanelText("Reporte · hallazgos", NEON_BLUE_HEADING);
         addPanelText("Todo lo que encontraron el escaneo automático y el Intruso, en un solo lugar, listo para copiar o compartir.", Color.LTGRAY);
         int total = scanFindings.size() + intruderFindings.size();
         addPanelText("Hallazgos: " + total + "  •  del escaneo: " + scanFindings.size() + "  •  del Intruso: " + intruderFindings.size(), Color.WHITE);
@@ -2727,7 +2766,7 @@ public class MainActivity extends Activity {
     }
 
     private void showIntruderPanel() {
-        addPanelText("Intruso · fuzzing estilo Burp", Color.rgb(105, 205, 255));
+        addPanelText("Intruso · fuzzing estilo Burp", NEON_BLUE_HEADING);
         addPanelText("Ataca un parámetro de la URL con una lista de payloads, uno por uno, y compara cada respuesta con la original. Marca REFLEJADO si el cuerpo devuelve el payload, y errores de base de datos o de ruta si aparecen. La ejecución de JavaScript no se ve aquí (la petición directa no tiene motor JS): se confirma en el probador de la pestaña JS o en el escaneo.", Color.LTGRAY);
         addPanelText("Parámetro a atacar", Color.WHITE);
         EditText paramInput = paramEditText(intruderParam, "q");
