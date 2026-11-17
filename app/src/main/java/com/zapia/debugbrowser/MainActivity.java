@@ -234,6 +234,12 @@ public class MainActivity extends Activity {
     private int intruderThreads = 1;
     private String tlsResults;
     private boolean tlsChecking;
+    // Tombstones (v3.8): lector nativo de cierres del proceso (API 30+)
+    // y del renderer del WebView (API 26+). Sin dependencias externas.
+    private static final String TOMBSTONE_DIR = "tombstones";
+    private static final int MAX_TOMBSTONES = 20;
+    private static final int TOMBSTONE_PREVIEW_LINES = 100;
+    private String tombstonePreviewName;
     // Mapa del sitio y tecnologías (v3.0, Recon).
     private boolean crawlRunning;
     private java.util.ArrayList<String[]> crawlResults = new java.util.ArrayList<>();
@@ -321,6 +327,34 @@ public class MainActivity extends Activity {
                     lastNetworkErrorSeq++;
                 }
             }
+            // Tombstones (v3.8): el renderer del WebView murió o el sistema
+            // lo eliminó (normalmente por falta de memoria). El proceso de
+            // la app sigue vivo.
+            // Semántica oficial (developer.android.com, guía "Handle WebView
+            // termination" y referencia de WebViewClient): devolver true =
+            // la app se hace cargo y sigue viva; devolver false = el sistema
+            // mata la app si el renderer fue eliminado, o la hace crashear
+            // si el renderer crasheó. Se devuelve true porque BrowserDebug
+            // es una herramienta de diagnóstico: el registro solo sirve si
+            // la app sigue viva para leerlo en Reporte. La guía oficial
+            // recomienda destruir el WebView muerto y recrearlo; aquí no se
+            // recrea para no tocar el layout: ese WebView queda inutilizable
+            // y hay que reiniciar la app para navegar de nuevo. Recrearlo
+            // queda como pendiente.
+            @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                boolean crashed = detail != null && detail.didCrash();
+                String url = view == null ? null : view.getUrl();
+                String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+                String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date());
+                String text = "Renderer del WebView terminado\n"
+                        + "Fecha: " + now + "\n"
+                        + "URL: " + (url == null ? "sin página" : url) + "\n"
+                        + "didCrash: " + crashed + (crashed ? " (el renderer crasheó)" : " (el sistema lo eliminó, normalmente por falta de memoria)") + "\n";
+                saveTombstoneFile("render-gone_" + stamp + ".txt", text);
+                addConsole("ERROR", "Renderer del WebView terminado (" + (crashed ? "crash" : "eliminado por el sistema") + ") · URL: " + (url == null ? "sin página" : url) + " · registro guardado en tombstones/", "webview");
+                Toast.makeText(MainActivity.this, "Renderer del WebView terminado: registro guardado", Toast.LENGTH_SHORT).show();
+                return true;
+            }
         });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onConsoleMessage(ConsoleMessage message) {
@@ -357,6 +391,9 @@ public class MainActivity extends Activity {
             cdpNetworkClient.start();
         }
         webView.loadUrl("https://example.com");
+        // v3.8: recoge en segundo plano los tombstones de cierres nativos
+        // anteriores del propio proceso. Nunca bloquea el arranque.
+        collectNativeTombstones();
     }
 
     private void buildUi() {
@@ -461,6 +498,112 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> { if (activePanel.equals("RED")) requestRender(); });
     }
     private void appendLimited(List<String> records, String entry) { synchronized (records) { if (records.size() >= MAX_RECORDS) records.remove(0); records.add(entry); } }
+
+    // Tombstones (v3.8): al arrancar, en hilo de fondo, recoge los cierres
+    // nativos del propio proceso que el sistema guardó. ApplicationExitInfo
+    // existe desde API 30 y getTraceInputStream() para REASON_CRASH_NATIVE
+    // desde API 31: el sistema ya entrega el tombstone a la propia app, sin
+    // NDK ni librerías externas. Los errores no crashean el arranque: solo
+    // dejan un aviso en la consola.
+    @android.annotation.TargetApi(android.os.Build.VERSION_CODES.R)
+    private void collectNativeTombstones() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return;
+        new Thread(() -> {
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                if (am == null) return;
+                java.util.List<android.app.ApplicationExitInfo> exits = am.getHistoricalProcessExitReasons(getPackageName(), 0, 10);
+                if (exits == null) return;
+                java.io.File dir = tombstoneDir();
+                for (android.app.ApplicationExitInfo info : exits) {
+                    if (info.getReason() != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) continue;
+                    String stamp = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(new java.util.Date(info.getTimestamp()));
+                    if (tombstoneExistsForTimestamp(dir, stamp)) continue;
+                    String name = "tombstone_" + stamp + "_" + info.getPid() + ".txt";
+                    java.io.File target = new java.io.File(dir, name);
+                    boolean saved = false;
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        java.io.InputStream in = null;
+                        try {
+                            in = info.getTraceInputStream();
+                            if (in != null) saved = copyStreamToFile(in, target);
+                        } catch (Exception ignored) { saved = false; } finally { closeQuietly(in); }
+                    }
+                    if (!saved) saveTombstoneFile(name, tombstoneSummary(info));
+                    pruneTombstones(dir);
+                }
+            } catch (Exception e) {
+                addConsole("WARNING", "No se pudieron leer los tombstones: " + e.getMessage(), "tombstones");
+            }
+        }).start();
+    }
+
+    private java.io.File tombstoneDir() {
+        java.io.File dir = new java.io.File(getFilesDir(), TOMBSTONE_DIR);
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private boolean tombstoneExistsForTimestamp(java.io.File dir, String stamp) {
+        java.io.File[] files = dir.listFiles();
+        if (files == null) return false;
+        String prefix = "tombstone_" + stamp + "_";
+        for (java.io.File f : files) if (f.getName().startsWith(prefix)) return true;
+        return false;
+    }
+
+    // Conserva como máximo MAX_TOMBSTONES archivos (tombstones y
+    // render-gone), borrando los más viejos por fecha de modificación.
+    private void pruneTombstones(java.io.File dir) {
+        java.io.File[] files = dir.listFiles();
+        if (files == null || files.length <= MAX_TOMBSTONES) return;
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (int i = 0; i < files.length - MAX_TOMBSTONES; i++) files[i].delete();
+    }
+
+    @android.annotation.TargetApi(android.os.Build.VERSION_CODES.R)
+    private String tombstoneSummary(android.app.ApplicationExitInfo info) {
+        String date = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date(info.getTimestamp()));
+        return "Tombstone del proceso (sin trace del sistema)\n"
+                + "Fecha: " + date + "\n"
+                + "PID: " + info.getPid() + "\n"
+                + "Reason: REASON_CRASH_NATIVE (" + info.getReason() + ")\n"
+                + "Status: " + info.getStatus() + "\n"
+                + "Descripción: " + (info.getDescription() == null ? "sin descripción" : info.getDescription()) + "\n";
+    }
+
+    private boolean copyStreamToFile(java.io.InputStream in, java.io.File target) {
+        try (java.io.OutputStream out = new java.io.FileOutputStream(target)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            return true;
+        } catch (Exception e) {
+            target.delete();
+            return false;
+        }
+    }
+
+    private void closeQuietly(java.io.Closeable c) {
+        if (c == null) return;
+        try { c.close(); } catch (Exception ignored) { }
+    }
+
+    private void saveTombstoneFile(String name, String text) {
+        try {
+            java.io.File dir = tombstoneDir();
+            java.io.File target = new java.io.File(dir, name);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            pruneTombstones(dir);
+        } catch (Exception ignored) { }
+    }
+
+    private String formatFileSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0);
+    }
 
     private void renderPanel() {
         if (panelContent == null) return;
@@ -3266,6 +3409,67 @@ public class MainActivity extends Activity {
         });
         addPanelButton("Exportar registros (consola/red)", v -> exportRecords());
         addPanelButton("Limpiar hallazgos", v -> { clearScanFindings(); intruderFindings.clear(); renderNow(); });
+        showTombstoneSection();
+    }
+
+    // Tombstones (v3.8): lista los archivos guardados en files/tombstones/
+    // (cierres nativos del proceso y renderer del WebView). Tocar un
+    // archivo muestra solo las primeras 100 líneas: un tombstone completo
+    // puede pesar más de 700 KB y nunca se vuelca entero en el panel.
+    private void showTombstoneSection() {
+        addPanelText("Tombstones", NEON_BLUE_HEADING);
+        java.io.File dir = tombstoneDir();
+        java.io.File[] files = dir.listFiles();
+        if (files == null || files.length == 0) {
+            addPanelText("Sin tombstones guardados. En Android 12+ el sistema entrega el tombstone del propio proceso al arrancar; el renderer del WebView se registra al morir. En una build DEBUG puedes forzar un crash nativo desde la Terminal para probar.", Color.LTGRAY);
+        } else {
+            java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            addPanelText(files.length + " archivo(s) guardado(s) en files/tombstones/", Color.WHITE);
+            int shown = 0;
+            for (java.io.File f : files) {
+                if (shown >= MAX_TOMBSTONES) break;
+                final String name = f.getName();
+                String date = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date(f.lastModified()));
+                addPanelButton((name.equals(tombstonePreviewName) ? "● " : "") + name + " · " + formatFileSize(f.length()) + " · " + date, v -> {
+                    tombstonePreviewName = name.equals(tombstonePreviewName) ? null : name;
+                    renderNow();
+                });
+                shown++;
+            }
+            if (tombstonePreviewName != null) showTombstonePreview(new java.io.File(dir, tombstonePreviewName));
+        }
+        addPanelButton("Actualizar tombstones", v -> renderNow());
+        addPanelButton("Borrar tombstones", v -> {
+            java.io.File[] all = tombstoneDir().listFiles();
+            int deleted = 0;
+            if (all != null) for (java.io.File f : all) if (f.delete()) deleted++;
+            tombstonePreviewName = null;
+            Toast.makeText(this, "Tombstones borrados: " + deleted, Toast.LENGTH_SHORT).show();
+            renderNow();
+        });
+    }
+
+    private void showTombstonePreview(java.io.File file) {
+        if (file == null || !file.exists()) { tombstonePreviewName = null; return; }
+        int totalLines = 0;
+        StringBuilder out = new StringBuilder();
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(file))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                totalLines++;
+                if (totalLines <= TOMBSTONE_PREVIEW_LINES) out.append(line).append("\n");
+            }
+        } catch (Exception e) {
+            addPanelText("No se pudo leer " + file.getName() + ": " + e.getMessage(), Color.rgb(255, 120, 120));
+            return;
+        }
+        addPanelText("Vista previa · " + file.getName(), Color.WHITE);
+        addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        if (totalLines > TOMBSTONE_PREVIEW_LINES) {
+            addPanelText("Mostrando las primeras " + TOMBSTONE_PREVIEW_LINES + " de " + totalLines + " líneas. El archivo completo está en files/tombstones/" + file.getName() + ".", Color.LTGRAY);
+        } else {
+            addPanelText(totalLines + " líneas en total.", Color.LTGRAY);
+        }
     }
 
     private String buildReportText() {
@@ -4048,6 +4252,16 @@ public class MainActivity extends Activity {
         addPanelButton("VPN · comprobar estado del túnel", v -> termCheckVpn());
         addPanelButton("Reporte · generar y resumir", v -> termRunReport());
         addPanelButton("Limpiar terminal", v -> { synchronized (terminalLines) { terminalLines.clear(); terminalColors.clear(); } if (terminalView != null) terminalView.setText(""); renderNow(); });
+        // v3.8 (solo DEBUG): forzar un crash nativo para probar el lector
+        // de tombstones. SIGSEGV (11) mata el proceso al instante; al
+        // relanzar, el colector de onCreate guarda el tombstone y se ve en
+        // Reporte → Tombstones. No existe en release.
+        if (BuildConfig.DEBUG) {
+            addPanelButton("Forzar crash nativo (prueba)", v -> {
+                Toast.makeText(this, "Crash nativo en 1 s: al relanzar, revisa Reporte → Tombstones", Toast.LENGTH_LONG).show();
+                uiHandler.postDelayed(() -> android.os.Process.sendSignal(android.os.Process.myPid(), 11), 1000);
+            });
+        }
         terminalView = new android.widget.TextView(this);
         terminalView.setTypeface(android.graphics.Typeface.MONOSPACE);
         terminalView.setTextSize(12);
