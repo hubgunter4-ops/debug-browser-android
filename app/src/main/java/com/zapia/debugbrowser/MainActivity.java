@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -159,6 +160,106 @@ public class MainActivity extends Activity {
     private int scanStepIndex;
     private int scanStepId;
     private int scanCurrentId;
+    // Panel redimensionable (v3.9): el panel inferior ya no reparte la
+    // pantalla al 50% con el WebView. Tres alturas (colapsado = solo la
+    // barra de pestañas, mitad, expandido) con tirador de arrastre y
+    // persistencia en SharedPreferences. Durante un escaneo el panel se
+    // colapsa solo para que se vea la página y se restaura al terminar.
+    private LinearLayout rootLayout;
+    private LinearLayout panelLayout;
+    private HorizontalScrollView toolScrollView;
+    private Button panelToggleButton;
+    private static final float PANEL_HALF = 0.40f;
+    private static final float PANEL_EXPANDED = 0.70f;
+    private float panelHeightFraction = 0.5f;
+    private boolean panelHidden;
+    private boolean panelCollapsedForScan;
+    private float panelFractionBeforeScan = 0.5f;
+    private float panelDragStartY;
+    private float panelDragStartFraction;
+    // Auto-XSS (v3.9): escaneo automático de página con canario ALEATORIO
+    // por escaneo (no el canario fijo editable). Solo parámetros de la URL
+    // y campos de formularios GET, uno por uno, recargando la página en
+    // cada intento. No envía formularios POST, de pago ni de login: esos
+    // puntos quedan como OMITIDO en el reporte. Límites heredados del
+    // escaneo v2.0: máx. 8 entradas y máx. 4 payloads de ejecución.
+    private boolean autoScanOnLoad;
+    private boolean autoXssRunning;
+    private String autoXssCanary;
+    private String autoXssUrl;
+    private String lastAutoScanUrl;
+    private String autoXssStatus;
+    private java.util.ArrayList<String> autoXssEntries = new java.util.ArrayList<>();
+    private int autoXssIndex;
+    private boolean autoXssExecPhase;
+    private java.util.ArrayList<String> autoXssExecKeys = new java.util.ArrayList<>();
+    private int autoXssExecIndex;
+    private String autoXssPendingKey;
+    private String autoXssPendingKind;
+    private int autoXssPendingNetStart;
+    private int autoXssPendingCdpStart;
+    private java.util.LinkedHashMap<String, String> autoXssResults = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, String> autoXssEvidence = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, String> autoXssLeaks = new java.util.LinkedHashMap<>();
+    private java.util.ArrayList<String> autoXssFindings = new java.util.ArrayList<>();
+    private int autoXssNotReflected;
+    private int autoXssEncoded;
+    private int autoXssUnescaped;
+    private int autoXssExecuted;
+    private int autoXssOmitted;
+    private static final String AUTO_XSS_PROBE_CHARS = "\"'<>/%\\=";
+    private static final int AUTO_XSS_MAX_ENTRIES = 8;
+    private static final int AUTO_XSS_MAX_PAYLOADS = 4;
+
+    // ---------- Param Miner (v3.10) ----------
+    // Descubre parámetros ocultos que el backend acepta aunque no se
+    // vean en la interfaz móvil. Fuentes, en orden: (a) parámetros
+    // visibles en la URL y en formularios, (b) parámetros en las
+    // peticiones del registro de red / CDP hacia el backend, (c)
+    // nombres en los bundles JS escaneados y en respuestas JSON
+    // vistas, (d) lista corta embebida de nombres comunes (máx. 50
+    // candidatos por escaneo, sin descargar wordlists externas).
+    // Prueba: solo GET contra la URL de la página actual, con un
+    // canario aleatorio (el de v3.9) como valor, comparando con una
+    // línea base sin el parámetro. Los endpoints POST quedan como
+    // OMITIDO: nunca se envían formularios de pago ni de login y no
+    // se modifica nada en el backend. Limitación conocida: el
+    // registro de red no guarda cuerpos de petición (WebView no los
+    // expone en shouldInterceptRequest y el CDP solo registra
+    // método/URL/estado), así que la fuente (b) solo aporta nombres
+    // de la query de esas peticiones, no de sus cuerpos
+    // form-urlencoded/JSON. Los hosts backend solo aportan nombres:
+    // las peticiones de prueba solo van a la página actual.
+    private static final int PARAM_MINER_MAX_CANDIDATES = 50;
+    private static final int PARAM_MINER_PAUSE_MS = 400;
+    private static final String[] PARAM_MINER_COMMON = {
+        "debug", "test", "admin", "id", "user", "token", "page", "limit",
+        "offset", "sort", "order", "filter", "search", "q", "callback",
+        "redirect", "lang", "locale", "category", "tag", "type", "status",
+        "state", "mode", "view", "action", "format", "version", "api_key",
+        "key", "session", "auth", "role", "email", "name", "title",
+        "content", "data", "value", "item", "product", "count", "cursor",
+        "start", "end", "date", "from", "to", "query", "ref"
+    };
+    private boolean paramMinerRunning;
+    private String paramMinerStatus;
+    private String paramMinerUrl;
+    private String paramMinerCanary;
+    private int paramMinerBaselineCode = -1;
+    private int paramMinerBaselineLen = -1;
+    private int paramMinerRequests;
+    private int paramMinerAccepted;
+    private int paramMinerReflected;
+    private int paramMinerIgnored;
+    private int paramMinerOmitted;
+    private java.util.LinkedHashMap<String, String> paramMinerSource = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, String> paramMinerResults = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, String> paramMinerEvidence = new java.util.LinkedHashMap<>();
+    private java.util.LinkedHashMap<String, String> paramMinerEndpoint = new java.util.LinkedHashMap<>();
+    private java.util.ArrayList<String> paramMinerOmittedList = new java.util.ArrayList<>();
+    private java.util.ArrayList<String> paramMinerFindings = new java.util.ArrayList<>();
+    private java.util.LinkedHashSet<String> paramMinerKnown = new java.util.LinkedHashSet<>();
+    private java.util.LinkedHashSet<String> paramMinerAllowedHosts = new java.util.LinkedHashSet<>();
 
     // Terminal de ejecución (v3.2): registro en vivo de cada envío
     // (tecnologías, cabeceras, WAF, Intruso, sondeos del escaneo y
@@ -311,6 +412,20 @@ public class MainActivity extends Activity {
                 String key = pageCoverageKey();
                 if (coveragePendingTest == null && key != null && coveragePageKey != null && !coveragePageKey.equals(key)) clearCoverageState();
                 if (key != null) coveragePageKey = key;
+                // Auto-XSS (v3.9): la prueba pendiente de este escaneo se
+                // analiza 1,2 s después de cargar, como el canario manual.
+                if (autoXssPendingKey != null) {
+                    final String pendingKey = autoXssPendingKey;
+                    final String pendingKind = autoXssPendingKind;
+                    webView.postDelayed(() -> {
+                        if (!autoXssRunning || autoXssPendingKey == null || !autoXssPendingKey.equals(pendingKey)) return;
+                        autoXssPendingKey = null;
+                        autoXssPendingKind = null;
+                        if ("exec".equals(pendingKind)) analyzeAutoXssExecution(pendingKey);
+                        else analyzeAutoXssReflection(pendingKey);
+                    }, 1200);
+                }
+                maybeAutoScanOnLoad(url);
             }
             // Errores del marco principal: 403 y cortes de conexión que
             // delatan un WAF o una regla de bloqueo activo.
@@ -398,6 +513,8 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.rgb(20, 23, 29));
+        loadPanelPrefs();
+        rootLayout = root;
         // Android 15+ (targetSdk 35) impone edge-to-edge: sin esto la barra
         // superior (‹ › URL Ir) queda dibujada bajo la barra de estado y no
         // se puede tocar ni leer. Se aplica el inset de las barras del
@@ -416,16 +533,60 @@ public class MainActivity extends Activity {
 
         webView = new WebView(this); root.addView(webView, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout tools = new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL); tools.setPadding(dp(3), 0, dp(3), 0); tools.setBackgroundColor(NEON_TOOLBAR_BG);
+        // v3.9: botón fijo para ocultar/mostrar todo el panel. Está fuera
+        // de toolButtons (no es una pestaña) y siempre es el primero de la
+        // barra, así que se puede recuperar el panel aunque esté colapsado.
+        Button panelToggle = button("▾ Panel"); panelToggle.setTextSize(10);
+        panelToggle.setOnClickListener(v -> { panelHidden = !panelHidden; if (!panelHidden && panelHeightFraction <= 0.01f) panelHeightFraction = PANEL_HALF; applyPanelHeight(); savePanelPrefs(); });
+        panelToggleButton = panelToggle;
+        tools.addView(panelToggle, new LinearLayout.LayoutParams(dp(72), dp(38)));
         addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "REPETIDOR", "Repetidor");
         addTool(tools, "OWASP", "OWASP"); addTool(tools, "JS", "JS y bundles"); addTool(tools, "RECON", "Recon");
-        addTool(tools, "VPN", "VPN"); addTool(tools, "REPORTE", "Reporte"); addTool(tools, "TERMINAL", "Terminal");
-        HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(false); toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
+        addTool(tools, "VPN", "VPN"); addTool(tools, "REPORTE", "Reporte"); addTool(tools, "TERMINAL", "Terminal"); addTool(tools, "PARAMMINER", "Param Miner");
+        HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(true); toolScrollView = toolScroll; toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
 
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
+        panelLayout = panel;
+        // v3.9: tirador de arrastre en el borde superior del panel. Al
+        // soltar, la altura se ajusta a la más cercana de colapsado (0),
+        // mitad (0,40) o expandido (0,70) y se guarda. Arrastrar hacia
+        // arriba agranda el panel; hacia abajo lo achica.
+        TextView dragHandle = new TextView(this);
+        dragHandle.setText("━━━  arrastra para redimensionar  ━━━");
+        dragHandle.setGravity(Gravity.CENTER); dragHandle.setTextColor(Color.rgb(127, 184, 230)); dragHandle.setTextSize(10);
+        dragHandle.setBackgroundColor(Color.rgb(27, 42, 58)); dragHandle.setPadding(0, dp(4), 0, dp(4));
+        dragHandle.setOnTouchListener((v, event) -> {
+            if (rootLayout == null || rootLayout.getHeight() <= 0) return true;
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                panelDragStartY = event.getRawY();
+                panelDragStartFraction = panelHeightFraction;
+                return true;
+            }
+            if (event.getAction() == MotionEvent.ACTION_MOVE) {
+                float frac = panelDragStartFraction - (event.getRawY() - panelDragStartY) / rootLayout.getHeight();
+                panelHeightFraction = Math.max(0f, Math.min(0.75f, frac));
+                panelHidden = false;
+                applyPanelHeight();
+                return true;
+            }
+            if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                if (panelHeightFraction < 0.20f) panelHeightFraction = 0f;
+                else if (panelHeightFraction < 0.55f) panelHeightFraction = PANEL_HALF;
+                else panelHeightFraction = PANEL_EXPANDED;
+                applyPanelHeight();
+                savePanelPrefs();
+                return true;
+            }
+            return true;
+        });
+        panel.addView(dragHandle, new LinearLayout.LayoutParams(-1, dp(28)));
         LinearLayout header = new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); header.setPadding(dp(8), dp(2), dp(5), dp(2));
         TextView title = new TextView(this); title.setText("Inspector"); title.setTextColor(Color.WHITE); title.setTextSize(13);
         status = new TextView(this); status.setText("Listo"); status.setTextColor(Color.LTGRAY); status.setTextSize(11); status.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(32), 1)); header.addView(status, new LinearLayout.LayoutParams(dp(100), dp(32))); panel.addView(header);
+        header.addView(title, new LinearLayout.LayoutParams(0, dp(32), 1)); header.addView(status, new LinearLayout.LayoutParams(dp(100), dp(32)));
+        Button hidePanel = button("Ocultar"); hidePanel.setTextSize(11);
+        hidePanel.setOnClickListener(v -> { panelHidden = true; applyPanelHeight(); savePanelPrefs(); });
+        header.addView(hidePanel, new LinearLayout.LayoutParams(dp(64), dp(32))); panel.addView(header);
         filterInput = new EditText(this); filterInput.setSingleLine(true); filterInput.setTextColor(Color.WHITE); filterInput.setHintTextColor(Color.LTGRAY); filterInput.setHint("Filtrar registros"); filterInput.setTextSize(12); filterInput.setPadding(dp(8), 0, dp(8), 0); filterInput.setBackgroundColor(Color.rgb(43,48,58));
         filterInput.addTextChangedListener(new android.text.TextWatcher() { public void beforeTextChanged(CharSequence s,int st,int c,int a){} public void onTextChanged(CharSequence s,int st,int before,int count){ requestRender(); } public void afterTextChanged(android.text.Editable e){} });
         panel.addView(filterInput, new LinearLayout.LayoutParams(-1, dp(36)));
@@ -434,11 +595,11 @@ public class MainActivity extends Activity {
         Button clear = button("Borrar"); clear.setTextSize(11); clear.setOnClickListener(v -> clearRecords());
         Button export = button("Exportar"); export.setTextSize(11); export.setOnClickListener(v -> exportRecords());
         actions.addView(clear, new LinearLayout.LayoutParams(dp(72), dp(34))); actions.addView(export, new LinearLayout.LayoutParams(dp(80), dp(34))); panel.addView(actions);
-        root.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1)); setContentView(root); root.requestApplyInsets(); renderNow();
+        root.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1)); setContentView(root); applyPanelHeight(); root.requestApplyInsets(); renderNow();
     }
 
     private void addTool(LinearLayout row, String key, String label) {
-        Button b = button(label); b.setTextSize(10); b.setOnClickListener(v -> { activePanel = key; filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); paintToolButtons(); renderNow(); });
+        Button b = button(label); b.setTextSize(10); b.setOnClickListener(v -> { activePanel = key; if (panelHidden) { panelHidden = false; if (panelHeightFraction <= 0.01f) panelHeightFraction = PANEL_HALF; applyPanelHeight(); savePanelPrefs(); } filterInput.setVisibility(key.equals("CONSOLA") || key.equals("RED") ? View.VISIBLE : View.GONE); paintToolButtons(); renderNow(); if (toolScrollView != null) toolScrollView.post(() -> toolScrollView.smoothScrollTo(Math.max(0, v.getLeft() - dp(8)), 0)); });
         toolButtons.put(key, b);
         row.addView(b, new LinearLayout.LayoutParams(dp(92), dp(38)));
         paintToolButtons();
@@ -465,6 +626,63 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------- Panel redimensionable (v3.9) ----------
+    private SharedPreferences prefs() { return getSharedPreferences("browserdebug", MODE_PRIVATE); }
+
+    private void loadPanelPrefs() {
+        try {
+            SharedPreferences p = prefs();
+            panelHeightFraction = p.getFloat("panel_height_fraction_v39", 0.5f);
+            if (panelHeightFraction < 0f || panelHeightFraction > 0.75f) panelHeightFraction = 0.5f;
+            panelHidden = p.getBoolean("panel_hidden_v39", false);
+            autoScanOnLoad = p.getBoolean("auto_scan_on_load_v39", false);
+        } catch (Exception ignored) { panelHeightFraction = 0.5f; panelHidden = false; autoScanOnLoad = false; }
+    }
+
+    private void savePanelPrefs() {
+        try { prefs().edit().putFloat("panel_height_fraction_v39", panelHeightFraction).putBoolean("panel_hidden_v39", panelHidden).putBoolean("auto_scan_on_load_v39", autoScanOnLoad).apply(); } catch (Exception ignored) { }
+    }
+
+    // El WebView ocupa el resto: los pesos de WebView y panel suman 1.
+    // Colapsado (fracción 0 u oculto) el panel desaparece y solo queda
+    // la barra de pestañas (toolScroll, fuera del panel).
+    private void applyPanelHeight() {
+        if (rootLayout == null || webView == null || panelLayout == null) return;
+        rootLayout.setWeightSum(1.0f);
+        boolean collapsed = panelHidden || panelHeightFraction <= 0.01f;
+        if (collapsed) {
+            panelLayout.setVisibility(View.GONE);
+            webView.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        } else {
+            panelLayout.setVisibility(View.VISIBLE);
+            float frac = Math.max(0.05f, Math.min(0.75f, panelHeightFraction));
+            webView.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1.0f - frac));
+            panelLayout.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, frac));
+        }
+        if (panelToggleButton != null) panelToggleButton.setText(collapsed ? "▸ Panel" : "▾ Panel");
+        webView.requestLayout();
+        panelLayout.requestLayout();
+    }
+
+    // Durante un escaneo el panel se colapsa para que se vea la página;
+    // la altura elegida por el usuario se guarda aparte y se restaura al
+    // terminar (o al detener). No se toca la preferencia guardada.
+    private void collapsePanelForScan() {
+        if (panelCollapsedForScan) return;
+        panelFractionBeforeScan = panelHeightFraction;
+        panelCollapsedForScan = true;
+        panelHeightFraction = 0f;
+        applyPanelHeight();
+    }
+
+    private void restorePanelAfterScan() {
+        if (!panelCollapsedForScan) return;
+        panelCollapsedForScan = false;
+        panelHeightFraction = panelFractionBeforeScan;
+        panelHidden = false;
+        applyPanelHeight();
+    }
+
     private void navigate(String raw) {
         String input = raw.trim(); if (input.isEmpty()) return; String url;
         if (input.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) url = input;
@@ -486,6 +704,17 @@ public class MainActivity extends Activity {
         xssTestResult = null;
         xssTestActive = false;
         clearCoverageState();
+        paramMinerRunning = false;
+        paramMinerStatus = null;
+        paramMinerUrl = null;
+        paramMinerSource.clear();
+        paramMinerResults.clear();
+        paramMinerEvidence.clear();
+        paramMinerEndpoint.clear();
+        paramMinerOmittedList.clear();
+        paramMinerFindings.clear();
+        paramMinerKnown.clear();
+        restorePanelAfterScan();
         webView.loadUrl(url); status.setText("Cargando…");
     }
 
@@ -619,6 +848,8 @@ public class MainActivity extends Activity {
             showRepeaterPanel();
         } else if (activePanel.equals("RECON")) {
             showReconPanel();
+        } else if (activePanel.equals("PARAMMINER")) {
+            showParamMinerPanel();
         } else if (activePanel.equals("REPORTE")) {
             showReportPanel();
         } else if (activePanel.equals("TERMINAL")) {
@@ -1332,6 +1563,7 @@ public class MainActivity extends Activity {
             case "script": return "script";
             case "css": return "CSS";
             case "titulo": return "título";
+            case "texto": return "texto";
             default: return "entre etiquetas";
         }
     }
@@ -2473,6 +2705,25 @@ public class MainActivity extends Activity {
     private void showScanSection() {
         addPanelText("Un toque ejecuta toda la secuencia: descubrir entradas, enviar el canario a cada una, probar payloads en las que reflejan, sondear caracteres, revisar CSP y cookies, y probar el WAF. Al final muestra los hallazgos con severidad.", Color.LTGRAY);
         addPanelButton(scanRunning ? "Detener escaneo" : "Iniciar escaneo automático", v -> { if (scanRunning) stopScan(); else startScan(); });
+        // v3.9: auto-escanear al cargar (opt-in, por defecto APAGADO).
+        addPanelButton(autoScanOnLoad ? "● Auto-escanear al cargar: ACTIVADO" : "○ Auto-escanear al cargar: desactivado", v -> { autoScanOnLoad = !autoScanOnLoad; if (autoScanOnLoad) lastAutoScanUrl = null; savePanelPrefs(); termPrint("$ auto-xss al cargar " + (autoScanOnLoad ? "ACTIVADO (canario aleatorio por escaneo)" : "desactivado"), autoScanOnLoad ? Color.rgb(105, 205, 150) : Color.LTGRAY); renderNow(); });
+        addPanelText("Auto-escanear al cargar (v3.9, opt-in): al terminar de cargar una página que tú abras, lanza solo el auto-XSS de abajo con un canario aleatorio por escaneo. Solo parámetros de la URL y campos de formularios GET; no envía formularios POST, de pago ni de login. Una misma URL no se vuelve a escanear sola; se detiene con «Detener auto-XSS».", Color.LTGRAY);
+        addPanelButton(autoXssRunning ? "Detener auto-XSS" : "Iniciar auto-XSS ahora (canario aleatorio)", v -> { if (autoXssRunning) stopAutoXssScan(); else startAutoXssScan(false); });
+        if (autoXssStatus != null) addPanelText(autoXssStatus, Color.WHITE);
+        if (autoXssResults != null && !autoXssResults.isEmpty()) {
+            StringBuilder out = new StringBuilder("Auto-XSS por parámetro:\n");
+            for (java.util.Map.Entry<String, String> e : autoXssResults.entrySet()) out.append("• ").append(e.getKey()).append(": ").append(e.getValue()).append("\n");
+            addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        }
+        if (autoXssFindings != null && !autoXssFindings.isEmpty()) {
+            StringBuilder out = new StringBuilder("Hallazgos auto-XSS:\n");
+            for (String f : autoXssFindings) out.append("• ").append(f).append("\n");
+            addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        }
+        if (autoXssResults != null && !autoXssResults.isEmpty()) {
+            addPanelButton("Exportar reporte auto-XSS (txt)", v -> exportAutoXssReport(false));
+            addPanelButton("Exportar reporte auto-XSS (json)", v -> exportAutoXssReport(true));
+        }
         // v3.4: SQLi solo detección (sin extracción). Vive aquí y en la
         // Terminal; comparte el motor directo y las reglas de v3.3.
         addPanelButton(sqliDetectRunning ? "Detener SQLi" : "SQLi: solo detección", v -> { if (sqliDetectRunning) sqliDetectRunning = false; else runSqliDetection(); });
@@ -2506,6 +2757,7 @@ public class MainActivity extends Activity {
         if (scanRunning) return;
         if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
         scanRunning = true;
+        collapsePanelForScan();
         scanAwaitingDiscover = true;
         clearScanFindings();
         scanSteps.clear();
@@ -2522,6 +2774,7 @@ public class MainActivity extends Activity {
 
     private void stopScan() {
         scanRunning = false;
+        restorePanelAfterScan();
         coveragePendingTest = null;
         coveragePendingKind = null;
         xssTestActive = false;
@@ -2958,6 +3211,7 @@ public class MainActivity extends Activity {
 
     private void finishScan() {
         scanRunning = false;
+        restorePanelAfterScan();
         StringBuilder out = new StringBuilder();
         // v3.3 (E): resumen con conteos por severidad y reflejos
         // distintos (no envíos), para que el resultado sea legible.
@@ -2973,6 +3227,859 @@ public class MainActivity extends Activity {
         if (scanVuln == 0) out.append("Sin ejecución XSS confirmada. Los reflejos están clasificados por evidencia (INFO salvo caracteres intactos) y la cobertura/WAF está en el Reporte.");
         scanStatus = out.toString();
         if (activePanel.equals("OWASP")) renderNow();
+    }
+
+    // ---------- Auto-XSS (v3.9) ----------
+    // Inyector: SOLO parámetros de la URL y campos de formularios GET,
+    // uno por uno, con un marcador aleatorio por escaneo y variantes con
+    // " ' < > / % \ =, recargando la página en cada intento. Los
+    // formularios POST, de pago o de login NUNCA se envían: quedan como
+    // OMITIDO en el reporte. Detector de reflejo: al cargar, lee el
+    // HTML/DOM con JavaScript y busca el marcador, clasificando si sale
+    // codificado, sin escapar, o en atributo, texto o script. Detector de
+    // ejecución: un flag propio (window.__browserdebug_xss) que pone el
+    // payload al correr, más la captura de onJsAlert que ya existía; no
+    // depende de que salte un alert visible. Correlación: cada parámetro
+    // se une con las peticiones a terceros registradas desde su envío
+    // (por ventana de tiempo en el registro de red/CDP).
+    private String generateAutoCanary() {
+        try {
+            byte[] b = new byte[3];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder out = new StringBuilder("testxss");
+            for (byte v : b) out.append(String.format(java.util.Locale.US, "%02x", v));
+            return out.toString();
+        } catch (Exception e) { return "testxss" + Long.toHexString(System.currentTimeMillis() % 0xffffff); }
+    }
+
+    private void maybeAutoScanOnLoad(String url) {
+        if (!autoScanOnLoad || scanRunning || autoXssRunning || url == null) return;
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+        if (url.equals(lastAutoScanUrl)) return;
+        if (coveragePendingTest != null || autoXssPendingKey != null) return;
+        final String target = url;
+        webView.postDelayed(() -> {
+            if (!autoScanOnLoad || scanRunning || autoXssRunning) return;
+            if (webView.getUrl() == null || !webView.getUrl().equals(target)) return;
+            if (target.equals(lastAutoScanUrl)) return;
+            lastAutoScanUrl = target;
+            startAutoXssScan(true);
+        }, 900);
+    }
+
+    private void startAutoXssScan(boolean automatic) {
+        if (autoXssRunning || scanRunning) return;
+        if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        autoXssRunning = true;
+        autoXssUrl = webView.getUrl();
+        autoXssCanary = generateAutoCanary();
+        autoXssEntries.clear();
+        autoXssExecKeys.clear();
+        autoXssExecPhase = false;
+        autoXssIndex = 0;
+        autoXssExecIndex = 0;
+        autoXssPendingKey = null;
+        autoXssPendingKind = null;
+        autoXssResults.clear();
+        autoXssEvidence.clear();
+        autoXssLeaks.clear();
+        autoXssFindings.clear();
+        autoXssNotReflected = 0; autoXssEncoded = 0; autoXssUnescaped = 0; autoXssExecuted = 0; autoXssOmitted = 0;
+        collapsePanelForScan();
+        autoXssStatus = "Auto-XSS" + (automatic ? " automático" : "") + " iniciado en " + shortUrl(autoXssUrl) + " · canario aleatorio «" + autoXssCanary + "» · descubriendo entradas…";
+        termPrint("$ auto-xss " + shortUrl(autoXssUrl) + " · canario " + autoXssCanary + (automatic ? " (automático al cargar)" : ""), NEON_BLUE);
+        if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow();
+        discoverAutoXssEntries();
+    }
+
+    private void stopAutoXssScan() {
+        if (!autoXssRunning) return;
+        autoXssRunning = false;
+        xssTestActive = false;
+        autoXssPendingKey = null;
+        autoXssPendingKind = null;
+        autoXssStatus = "Auto-XSS detenido por el usuario en " + shortUrl(autoXssUrl) + " · canario «" + autoXssCanary + "».";
+        termPrint("$ auto-xss detenido por el usuario", Color.rgb(255, 205, 100));
+        restorePanelAfterScan();
+        if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow();
+    }
+
+    private void discoverAutoXssEntries() {
+        String js = "JSON.stringify((function(){"
+                + "var params = [];"
+                + "try { new URLSearchParams(location.search).forEach(function(v, k){ if (params.indexOf(k) < 0) params.push(k); }); } catch(e){}"
+                + "var forms = [];"
+                + "var bad = /pass|contrase|card|tarjeta|cvv|cvc|pago|pagar|deposit|checkout|login|signin|amount|importe|monto|cuenta|clabe|spei|titular|expir/i;"
+                + "var badAction = /pago|deposit|checkout|pay|login|signin/i;"
+                + "for (var i = 0; i < document.forms.length; i++) {"
+                + "var f = document.forms[i]; var fields = []; var hasPassword = false; var hasPayment = false;"
+                + "if (badAction.test(f.action || '')) hasPayment = true;"
+                + "for (var j = 0; j < f.elements.length; j++) { var el = f.elements[j]; if (!el.name) continue;"
+                + "if (el.type === 'password') hasPassword = true;"
+                + "if (bad.test(el.name) || bad.test(el.id || '') || bad.test(el.type || '')) hasPayment = true;"
+                + "if (el.type !== 'submit' && el.type !== 'button' && el.type !== 'hidden' && el.type !== 'file' && el.type !== 'checkbox' && el.type !== 'radio') fields.push({name: el.name, type: el.type || 'text'});"
+                + "}"
+                + "forms.push({method: (f.method || 'get').toLowerCase(), hasPassword: hasPassword, hasPayment: hasPayment, fields: fields});"
+                + "}"
+                + "return {getParams: params, forms: forms};"
+                + "})())";
+        webView.evaluateJavascript(js, value -> {
+            if (!autoXssRunning) return;
+            parseAutoXssEntries(unquote(value));
+            runNextAutoXssEntry();
+        });
+    }
+
+    private void parseAutoXssEntries(String json) {
+        int tested = 0;
+        try {
+            org.json.JSONObject data = new org.json.JSONObject(json);
+            org.json.JSONArray params = data.optJSONArray("getParams");
+            if (params != null) {
+                for (int i = 0; i < params.length() && tested < AUTO_XSS_MAX_ENTRIES; i++) {
+                    String p = params.optString(i);
+                    if (p != null && !p.isEmpty()) { autoXssEntries.add("get:" + p); tested++; }
+                }
+            }
+            org.json.JSONArray forms = data.optJSONArray("forms");
+            if (forms != null) {
+                for (int i = 0; i < forms.length(); i++) {
+                    org.json.JSONObject form = forms.optJSONObject(i);
+                    if (form == null) continue;
+                    String method = form.optString("method", "get").toUpperCase(java.util.Locale.ROOT);
+                    boolean hasPassword = form.optBoolean("hasPassword");
+                    boolean hasPayment = form.optBoolean("hasPayment");
+                    org.json.JSONArray fields = form.optJSONArray("fields");
+                    if (fields == null) continue;
+                    for (int j = 0; j < fields.length(); j++) {
+                        org.json.JSONObject field = fields.optJSONObject(j);
+                        if (field == null) continue;
+                        String name = field.optString("name");
+                        if (name == null || name.isEmpty()) continue;
+                        String key = "form:" + i + ":" + name + ":" + method;
+                        if (!"GET".equals(method)) {
+                            autoXssResults.put(key, "OMITIDO — formulario POST, no enviado (sin login ni pago)");
+                            autoXssOmitted++;
+                            continue;
+                        }
+                        if (hasPassword || hasPayment) {
+                            autoXssResults.put(key, "OMITIDO — formulario de pago/login, no enviado");
+                            autoXssOmitted++;
+                            continue;
+                        }
+                        if (tested < AUTO_XSS_MAX_ENTRIES) { autoXssEntries.add(key); tested++; }
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        autoXssStatus = "Auto-XSS · canario «" + autoXssCanary + "» · " + autoXssEntries.size() + " entrada(s) a probar (máx. " + AUTO_XSS_MAX_ENTRIES + ")" + (autoXssOmitted > 0 ? " · " + autoXssOmitted + " omitida(s) (POST/pago/login)" : "") + ".";
+        if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow();
+    }
+
+    private void runNextAutoXssEntry() {
+        if (!autoXssRunning) return;
+        if (autoXssIndex < autoXssEntries.size()) {
+            String key = autoXssEntries.get(autoXssIndex);
+            autoXssIndex++;
+            sendAutoXssValue(key, autoXssCanary + AUTO_XSS_PROBE_CHARS, "reflect");
+            return;
+        }
+        if (!autoXssExecPhase) {
+            autoXssExecPhase = true;
+            for (java.util.Map.Entry<String, String> e : autoXssResults.entrySet()) {
+                if (autoXssExecKeys.size() >= AUTO_XSS_MAX_PAYLOADS) break;
+                if (e.getValue() != null && e.getValue().startsWith("SIN ESCAPAR")) autoXssExecKeys.add(e.getKey());
+            }
+            autoXssExecIndex = 0;
+            if (autoXssExecKeys.isEmpty()) { finishAutoXssScan(); return; }
+        }
+        if (autoXssExecIndex < autoXssExecKeys.size()) {
+            String key = autoXssExecKeys.get(autoXssExecIndex);
+            autoXssExecIndex++;
+            xssAlertText = null;
+            xssTestActive = true;
+            sendAutoXssValue(key, "<img src=x onerror=\"window.__browserdebug_xss=1\">", "exec");
+            return;
+        }
+        finishAutoXssScan();
+    }
+
+    private void sendAutoXssValue(String key, String value, String kind) {
+        autoXssPendingKey = key;
+        autoXssPendingKind = kind;
+        synchronized (networkRecords) { autoXssPendingNetStart = networkRecords.size(); }
+        synchronized (cdpNetworkRecords) { autoXssPendingCdpStart = cdpNetworkRecords.size(); }
+        armAutoXssWatchdog(key, kind);
+        autoXssStatus = "Auto-XSS · probando " + key + " (" + kind + ") · canario «" + autoXssCanary + "»…";
+        if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow();
+        if (key.startsWith("get:")) {
+            String name = key.substring(4);
+            String js = "(function(){var u = new URL(location.href); u.searchParams.set(" + org.json.JSONObject.quote(name) + ", " + org.json.JSONObject.quote(value) + "); location.href = u.toString();})()";
+            webView.evaluateJavascript(js, null);
+        } else if (key.startsWith("form:")) {
+            String[] parts = key.split(":", 4);
+            if (parts.length < 4 || !"GET".equals(parts[3])) { autoXssPendingKey = null; runNextAutoXssEntry(); return; }
+            String js = "(function(){var f = document.forms[" + parts[1] + "]; if (!f) return 'sin formulario';"
+                    + "var els = f.elements[" + org.json.JSONObject.quote(parts[2]) + "];"
+                    + "if (!els) return 'sin campo';"
+                    + "var el = (els.length !== undefined && els.tagName === undefined) ? els[0] : els;"
+                    + "el.value = " + org.json.JSONObject.quote(value) + ";"
+                    + "f.submit(); return 'ok';})()";
+            webView.evaluateJavascript(js, null);
+        } else {
+            autoXssPendingKey = null;
+            runNextAutoXssEntry();
+        }
+    }
+
+    private void armAutoXssWatchdog(final String key, final String kind) {
+        webView.postDelayed(() -> {
+            if (!autoXssRunning || autoXssPendingKey == null || !autoXssPendingKey.equals(key)) return;
+            autoXssPendingKey = null;
+            autoXssPendingKind = null;
+            xssTestActive = false;
+            autoXssResults.put(key, "SIN RESPUESTA — la página no terminó de cargar tras 15 s; punto saltado");
+            autoXssNotReflected++;
+            termPrint("$ auto-xss " + key + " → sin respuesta (15 s)", Color.rgb(255, 205, 100));
+            runNextAutoXssEntry();
+        }, 15000);
+    }
+
+    private void analyzeAutoXssReflection(String key) {
+        String js = "JSON.stringify((function(){"
+                + "var html = document.documentElement.outerHTML;"
+                + "var token = " + org.json.JSONObject.quote(autoXssCanary) + ";"
+                + "var idx = html.indexOf(token);"
+                + "if (idx < 0) return {found: false};"
+                + "var before = html.slice(Math.max(0, idx - 150), idx);"
+                + "var after = html.slice(idx + token.length, idx + token.length + 60);"
+                + "var ctx = 'texto';"
+                + "var co = before.lastIndexOf('<!--'); var cc = before.lastIndexOf('-->');"
+                + "if (co > cc) { ctx = 'comentario'; } else {"
+                + "var lt = before.lastIndexOf('<'); var gt = before.lastIndexOf('>');"
+                + "if (lt > gt) { ctx = 'atributo'; } else {"
+                + "var tags = before.match(/<([a-zA-Z][a-zA-Z0-9]*)\\b[^>]*>/g);"
+                + "var last = tags ? tags[tags.length - 1] : '';"
+                + "if (/^<script/i.test(last)) ctx = 'script';"
+                + "else if (/^<style/i.test(last)) ctx = 'css';"
+                + "var ti = before.lastIndexOf('<title'); var tc = before.lastIndexOf('</title>');"
+                + "if (ti > tc) ctx = 'titulo';"
+                + "} }"
+                + "return {found: true, ctx: ctx, snippet: before.slice(-70) + token + after.slice(0, 50), after: after};"
+                + "})())";
+        webView.evaluateJavascript(js, value -> {
+            if (!autoXssRunning) return;
+            handleAutoXssReflectionResult(key, unquote(value));
+        });
+    }
+
+    private void handleAutoXssReflectionResult(String key, String json) {
+        String status;
+        try {
+            org.json.JSONObject data = new org.json.JSONObject(json);
+            if (!data.optBoolean("found")) {
+                status = "NO REFLEJADO — el marcador no aparece en el HTML/DOM";
+                autoXssNotReflected++;
+            } else {
+                String ctx = data.optString("ctx", "texto");
+                String after = data.optString("after", "");
+                String snippet = data.optString("snippet", "");
+                autoXssEvidence.put(key, snippet);
+                // Clasificación de los caracteres de la sonda tras el
+                // marcador: intactos (sin escapar), codificados (%3C,
+                // &lt;…) o eliminados. El marcador alfanumérico no cambia
+                // al codificarse, así que la prueba está en los caracteres.
+                java.util.ArrayList<String> intact = new java.util.ArrayList<>();
+                java.util.ArrayList<String> encoded = new java.util.ArrayList<>();
+                String[][] probe = {
+                        {"\"", "&quot;", "&#34;", "%22"}, {"'", "&#39;", "&#x27;", "%27"},
+                        {"<", "&lt;", "%3C", ""}, {">", "&gt;", "%3E", ""},
+                        {"/", "&#47;", "%2F", ""}, {"%", "%25", "", ""},
+                        {"\\", "%5C", "", ""}, {"=", "%3D", "&#61;", ""}
+                };
+                for (String[] row : probe) {
+                    // El '%' es autorreferencial: su forma codificada
+                    // (%25) contiene el propio carácter, así que se
+                    // comprueba lo codificado primero; en el resto, la
+                    // forma codificada nunca contiene el carácter crudo.
+                    if ("%".equals(row[0])) {
+                        if (after.contains("%25")) encoded.add(row[0]);
+                        else if (after.contains("%")) intact.add(row[0]);
+                        continue;
+                    }
+                    if (after.contains(row[0])) intact.add(row[0]);
+                    else if ((!row[1].isEmpty() && after.contains(row[1])) || (!row[2].isEmpty() && after.contains(row[2])) || (!row[3].isEmpty() && after.contains(row[3]))) encoded.add(row[0]);
+                }
+                String leaks = findThirdPartyLeaksSince(autoXssCanary);
+                if (!leaks.isEmpty()) autoXssLeaks.put(key, leaks);
+                String leakNote = leaks.isEmpty() ? " · sin fuga a terceros en el registro" : " · fuga a terceros: " + leaks;
+                if (!intact.isEmpty()) {
+                    status = "SIN ESCAPAR — reflejado en " + contextName(ctx) + " con caracteres intactos (" + android.text.TextUtils.join(" ", intact) + ")" + leakNote;
+                    autoXssUnescaped++;
+                    autoXssFindings.add("[MEDIO] Auto-XSS: «" + key + "» refleja el marcador sin escapar en " + contextName(ctx) + " · canario «" + autoXssCanary + "»");
+                } else {
+                    status = "REFLEJADO CODIFICADO — reflejado en " + contextName(ctx) + ", caracteres codificados (" + android.text.TextUtils.join(" ", encoded) + ")" + leakNote;
+                    autoXssEncoded++;
+                }
+            }
+        } catch (Exception e) {
+            status = "NO REFLEJADO — no se pudo analizar el reflejo: " + json;
+            autoXssNotReflected++;
+        }
+        autoXssResults.put(key, status);
+        termPrint("$ auto-xss " + key + " → " + status.split(" — ")[0], status.startsWith("SIN ESCAPAR") ? Color.rgb(255, 205, 100) : Color.rgb(215, 220, 230));
+        if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow();
+        runNextAutoXssEntry();
+    }
+
+    private void analyzeAutoXssExecution(String key) {
+        final boolean alertFired = xssAlertText != null;
+        String js = "JSON.stringify({flag: !!window.__browserdebug_xss})";
+        webView.evaluateJavascript(js, value -> {
+            if (!autoXssRunning) return;
+            handleAutoXssExecutionResult(key, unquote(value), alertFired);
+        });
+    }
+
+    private void handleAutoXssExecutionResult(String key, String json, boolean alertFired) {
+        boolean executed = alertFired;
+        try {
+            org.json.JSONObject data = new org.json.JSONObject(json);
+            if (data.optBoolean("flag")) executed = true;
+        } catch (Exception ignored) { }
+        xssTestActive = false;
+        String base = autoXssResults.get(key);
+        if (executed) {
+            autoXssExecuted++;
+            autoXssResults.put(key, (base == null ? "SIN ESCAPAR" : base) + " → EJECUTADO (JavaScript corrió: flag propio" + (alertFired ? " + alert capturado" : "") + ")");
+            autoXssFindings.add("[ALTO] XSS ejecutado en «" + key + "» (auto-XSS v3.9, canario «" + autoXssCanary + "»)");
+            addScanFindingKeyed("autoxss|xss|" + key, "[ALTO] XSS ejecutado en «" + key + "» (auto-XSS v3.9)");
+            termPrint("$ auto-xss " + key + " → EJECUTADO", Color.rgb(255, 120, 120));
+        } else {
+            autoXssResults.put(key, (base == null ? "SIN ESCAPAR" : base) + " → sin ejecución (payload reflejado sin correr)");
+            termPrint("$ auto-xss " + key + " → sin ejecución", Color.rgb(215, 220, 230));
+        }
+        xssAlertText = null;
+        if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow();
+        runNextAutoXssEntry();
+    }
+
+    // Correlación con el log: hosts de terceros cuyas peticiones, desde
+    // el envío de este parámetro, contienen el canario. La ventana es por
+    // índice en el registro (networkRecords + CDP), no por todo el log.
+    private String findThirdPartyLeaksSince(String token) {
+        if (token == null || token.isEmpty() || webView == null || webView.getUrl() == null) return "";
+        String pageHost = null;
+        try { pageHost = Uri.parse(webView.getUrl()).getHost(); } catch (Exception ignored) { }
+        java.util.LinkedHashSet<String> hosts = new java.util.LinkedHashSet<>();
+        synchronized (networkRecords) {
+            for (int i = Math.min(autoXssPendingNetStart, networkRecords.size()); i < networkRecords.size(); i++) {
+                String rec = networkRecords.get(i);
+                if (rec != null && rec.contains(token)) { String h = networkEntryHost(rec); if (h != null && !h.equals(pageHost)) hosts.add(h); }
+            }
+        }
+        synchronized (cdpNetworkRecords) {
+            for (int i = Math.min(autoXssPendingCdpStart, cdpNetworkRecords.size()); i < cdpNetworkRecords.size(); i++) {
+                String rec = cdpNetworkRecords.get(i);
+                if (rec != null && rec.contains(token)) { String h = networkEntryHost(rec); if (h != null && !h.equals(pageHost)) hosts.add(h); }
+            }
+        }
+        return android.text.TextUtils.join(", ", hosts);
+    }
+
+    private void finishAutoXssScan() {
+        autoXssRunning = false;
+        xssTestActive = false;
+        autoXssPendingKey = null;
+        autoXssPendingKind = null;
+        int tested = autoXssEntries.size();
+        autoXssStatus = "Auto-XSS terminado · canario «" + autoXssCanary + "» · entradas probadas: " + tested
+                + " · no reflejado: " + autoXssNotReflected + " · reflejado codificado: " + autoXssEncoded
+                + " · sin escapar: " + autoXssUnescaped + " · con ejecución XSS: " + autoXssExecuted
+                + " · omitidos (POST/pago/login): " + autoXssOmitted
+                + (autoXssExecuted > 0 ? " · ¡XSS EJECUTADO! Revisa Hallazgos." : " · sin ejecución XSS confirmada.");
+        termPrint("$ auto-xss terminado · no reflejado " + autoXssNotReflected + " · codificado " + autoXssEncoded + " · sin escapar " + autoXssUnescaped + " · ejecutado " + autoXssExecuted, autoXssExecuted > 0 ? Color.rgb(255, 120, 120) : Color.rgb(105, 205, 150));
+        restorePanelAfterScan();
+        if (activePanel.equals("OWASP") || activePanel.equals("TERMINAL")) renderNow();
+    }
+
+    private String buildAutoXssReportText() {
+        StringBuilder out = new StringBuilder();
+        out.append("BrowserDebug · reporte auto-XSS v3.9\n");
+        out.append("URL: ").append(autoXssUrl == null ? "sin página" : autoXssUrl).append("\n");
+        out.append("Fecha: ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date())).append("\n");
+        out.append("Canario aleatorio: ").append(autoXssCanary == null ? "-" : autoXssCanary).append("\n");
+        out.append("Sonda de caracteres: ").append(AUTO_XSS_PROBE_CHARS).append("\n");
+        out.append("Resumen: probadas ").append(autoXssEntries.size()).append(" · no reflejado ").append(autoXssNotReflected)
+           .append(" · codificado ").append(autoXssEncoded).append(" · sin escapar ").append(autoXssUnescaped)
+           .append(" · ejecutado ").append(autoXssExecuted).append(" · omitidos ").append(autoXssOmitted).append("\n\n");
+        out.append("Por parámetro y payload:\n");
+        for (java.util.Map.Entry<String, String> e : autoXssResults.entrySet()) {
+            out.append("• ").append(e.getKey()).append(": ").append(e.getValue()).append("\n");
+            String ev = autoXssEvidence.get(e.getKey());
+            if (ev != null) out.append("  evidencia: …").append(ev).append("…\n");
+            String lk = autoXssLeaks.get(e.getKey());
+            if (lk != null) out.append("  fuga a terceros: ").append(lk).append("\n");
+        }
+        if (!autoXssFindings.isEmpty()) {
+            out.append("\nHallazgos:\n");
+            for (String f : autoXssFindings) out.append("• ").append(f).append("\n");
+        }
+        out.append("\nNota: solo marcadores benignos; no se enviaron formularios POST, de pago ni de login.\n");
+        return out.toString();
+    }
+
+    private String buildAutoXssReportJson() {
+        try {
+            org.json.JSONObject root = new org.json.JSONObject();
+            root.put("app", "BrowserDebug");
+            root.put("version", "3.9");
+            root.put("tool", "auto-xss");
+            root.put("url", autoXssUrl == null ? "" : autoXssUrl);
+            root.put("date", new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date()));
+            root.put("canary", autoXssCanary == null ? "" : autoXssCanary);
+            root.put("probeChars", AUTO_XSS_PROBE_CHARS);
+            org.json.JSONObject summary = new org.json.JSONObject();
+            summary.put("tested", autoXssEntries.size());
+            summary.put("notReflected", autoXssNotReflected);
+            summary.put("encoded", autoXssEncoded);
+            summary.put("unescaped", autoXssUnescaped);
+            summary.put("executed", autoXssExecuted);
+            summary.put("omitted", autoXssOmitted);
+            root.put("summary", summary);
+            org.json.JSONArray results = new org.json.JSONArray();
+            for (java.util.Map.Entry<String, String> e : autoXssResults.entrySet()) {
+                org.json.JSONObject row = new org.json.JSONObject();
+                row.put("entry", e.getKey());
+                row.put("status", e.getValue());
+                if (autoXssEvidence.get(e.getKey()) != null) row.put("evidence", autoXssEvidence.get(e.getKey()));
+                if (autoXssLeaks.get(e.getKey()) != null) row.put("thirdPartyLeaks", autoXssLeaks.get(e.getKey()));
+                results.put(row);
+            }
+            root.put("results", results);
+            org.json.JSONArray findings = new org.json.JSONArray();
+            for (String f : autoXssFindings) findings.put(f);
+            root.put("findings", findings);
+            return root.toString(2);
+        } catch (Exception e) { return "{\"error\":\"no se pudo generar el JSON: " + e.getMessage() + "\"}"; }
+    }
+
+    private void exportAutoXssReport(boolean asJson) {
+        String text = asJson ? buildAutoXssReportJson() : buildAutoXssReportText();
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_SUBJECT, "BrowserDebug · reporte auto-XSS v3.9");
+        intent.putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(intent, "Exportar reporte auto-XSS (" + (asJson ? "json" : "txt") + ")"));
+    }
+
+    private void showParamMinerPanel() {
+        addPanelText("Param Miner · parámetros ocultos", NEON_BLUE_HEADING);
+        addPanelText("Descubre parámetros que el backend acepta aunque no se vean en la interfaz móvil. Solo GET contra la página actual, con un canario aleatorio como valor; los endpoints POST quedan como OMITIDO y nunca se envían formularios de pago ni de login. Máx. 50 candidatos por escaneo, con pausa entre peticiones y botón Detener.", Color.LTGRAY);
+        addPanelButton(paramMinerRunning ? "Detener Param Miner" : "Iniciar Param Miner", v -> { if (paramMinerRunning) stopParamMiner(); else startParamMiner(); });
+        if (paramMinerStatus != null) addPanelText(paramMinerStatus, Color.WHITE);
+        if (!paramMinerSource.isEmpty()) {
+            java.util.LinkedHashMap<String, Integer> bySource = new java.util.LinkedHashMap<>();
+            for (String s : paramMinerSource.values()) { Integer n = bySource.get(s); bySource.put(s, (n == null ? 0 : n) + 1); }
+            StringBuilder out = new StringBuilder("Fuentes (" + paramMinerSource.size() + " candidato(s)):\n");
+            for (java.util.Map.Entry<String, Integer> e : bySource.entrySet()) out.append("• ").append(e.getKey()).append(": ").append(e.getValue()).append("\n");
+            addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        }
+        if (!paramMinerResults.isEmpty()) {
+            StringBuilder out = new StringBuilder("Resultados por parámetro:\n");
+            for (java.util.Map.Entry<String, String> e : paramMinerResults.entrySet()) {
+                String s = paramMinerSource.get(e.getKey());
+                out.append("• ").append(e.getKey()).append(" [").append(s == null ? "?" : s).append("]: ").append(e.getValue()).append("\n");
+                String ev = paramMinerEvidence.get(e.getKey());
+                if (ev != null && !ev.isEmpty()) out.append("  evidencia: ").append(ev).append("\n");
+                String ep = paramMinerEndpoint.get(e.getKey());
+                if (ep != null) out.append("  endpoint: ").append(ep).append("\n");
+            }
+            addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        }
+        if (!paramMinerOmittedList.isEmpty()) {
+            StringBuilder out = new StringBuilder("Omitidos (POST, no enviados):\n");
+            for (String o : paramMinerOmittedList) out.append("• ").append(o).append("\n");
+            addPanelText(out.toString(), Color.LTGRAY);
+        }
+        if (!paramMinerFindings.isEmpty()) {
+            StringBuilder out = new StringBuilder("Hallazgos Param Miner:\n");
+            for (String f : paramMinerFindings) out.append("• ").append(f).append("\n");
+            addPanelText(out.toString(), Color.rgb(215, 220, 230));
+        }
+        if (!paramMinerResults.isEmpty()) {
+            addPanelButton("Exportar reporte Param Miner (txt)", v -> exportParamMinerReport(false));
+            addPanelButton("Exportar reporte Param Miner (json)", v -> exportParamMinerReport(true));
+        }
+    }
+
+    private void startParamMiner() {
+        if (paramMinerRunning) return;
+        if (webView.getUrl() == null) { Toast.makeText(this, "Carga una página primero", Toast.LENGTH_SHORT).show(); return; }
+        String url = webView.getUrl();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) { Toast.makeText(this, "Param Miner solo funciona con páginas http(s)", Toast.LENGTH_SHORT).show(); return; }
+        paramMinerRunning = true;
+        paramMinerUrl = url;
+        paramMinerCanary = generateAutoCanary();
+        paramMinerSource.clear(); paramMinerResults.clear(); paramMinerEvidence.clear(); paramMinerEndpoint.clear();
+        paramMinerOmittedList.clear(); paramMinerFindings.clear(); paramMinerKnown.clear(); paramMinerAllowedHosts.clear();
+        paramMinerRequests = 0; paramMinerAccepted = 0; paramMinerReflected = 0; paramMinerIgnored = 0; paramMinerOmitted = 0;
+        paramMinerBaselineCode = -1; paramMinerBaselineLen = -1;
+        try { String h = Uri.parse(url).getHost(); if (h != null) paramMinerAllowedHosts.add(h); } catch (Exception ignored) { }
+        collapsePanelForScan();
+        paramMinerStatus = "Param Miner iniciado en " + shortUrl(url) + " · canario «" + paramMinerCanary + "» · descubriendo candidatos…";
+        termPrint("$ param-miner " + shortUrl(url) + " · canario " + paramMinerCanary, NEON_BLUE);
+        if (activePanel.equals("PARAMMINER") || activePanel.equals("TERMINAL")) renderNow();
+        collectParamMinerCandidates();
+    }
+
+    private void stopParamMiner() {
+        if (!paramMinerRunning) return;
+        paramMinerRunning = false;
+        paramMinerStatus = "Param Miner detenido por el usuario en " + shortUrl(paramMinerUrl) + " · canario «" + paramMinerCanary + "».";
+        termPrint("$ param-miner detenido por el usuario", Color.rgb(255, 205, 100));
+        restorePanelAfterScan();
+        if (activePanel.equals("PARAMMINER") || activePanel.equals("TERMINAL")) renderNow();
+    }
+
+    private boolean paramMinerAddCandidate(String name, String source) {
+        if (name == null) return false;
+        String n = name.trim();
+        if (n.isEmpty() || n.length() > 32) return false;
+        if (!n.matches("[a-zA-Z_][a-zA-Z0-9_\\-.]{0,31}")) return false;
+        if (paramMinerKnown.contains(n) || paramMinerSource.containsKey(n)) return false;
+        if (paramMinerSource.size() >= PARAM_MINER_MAX_CANDIDATES) return false;
+        paramMinerSource.put(n, source);
+        return true;
+    }
+
+    private void paramMinerAddOmitted(String label) {
+        if (label == null || label.isEmpty()) return;
+        if (!paramMinerOmittedList.contains(label)) { paramMinerOmittedList.add(label); paramMinerOmitted++; }
+    }
+
+    private java.util.ArrayList<String> paramMinerUrlsIn(String text) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        if (text == null) return out;
+        int i = 0;
+        while (true) {
+            int h = text.indexOf("http://", i);
+            int s = text.indexOf("https://", i);
+            int start = -1;
+            if (h >= 0 && (s < 0 || h < s)) start = h;
+            else if (s >= 0) start = s;
+            else break;
+            int end = start;
+            while (end < text.length()) {
+                char c = text.charAt(end);
+                if (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '"' || c == '\'' || c == ')') break;
+                end++;
+            }
+            out.add(text.substring(start, end));
+            i = end;
+        }
+        return out;
+    }
+
+    private void paramMinerExtractBundleNames(String src) {
+        if (src == null) return;
+        java.util.regex.Pattern[] patterns = {
+            java.util.regex.Pattern.compile("[\"']([a-zA-Z_][a-zA-Z0-9_]{2,30})[\"']\\s*:"),
+            java.util.regex.Pattern.compile("[?&]([a-zA-Z_][a-zA-Z0-9_]{1,30})="),
+            java.util.regex.Pattern.compile("(?:get|set|has)\\(\\s*[\"']([a-zA-Z_][a-zA-Z0-9_]{1,30})[\"']")
+        };
+        for (java.util.regex.Pattern p : patterns) {
+            java.util.regex.Matcher m = p.matcher(src);
+            while (m.find()) {
+                if (paramMinerSource.size() >= PARAM_MINER_MAX_CANDIDATES) return;
+                paramMinerAddCandidate(m.group(1), "bundle JS");
+            }
+        }
+    }
+
+    private void collectParamMinerCandidates() {
+        // (a) visibles: query de la URL y cobertura ya descubierta.
+        try {
+            java.util.Set<String> q = Uri.parse(paramMinerUrl).getQueryParameterNames();
+            if (q != null) paramMinerKnown.addAll(q);
+        } catch (Exception ignored) { }
+        paramMinerKnown.addAll(coverageGetParams);
+        for (String f : coverageFormFields) {
+            String[] parts = f.split("\\|");
+            if (parts.length < 3 || parts[1].isEmpty()) continue;
+            if ("POST".equals(parts[2])) paramMinerAddOmitted(parts[1] + " (formulario POST)");
+            else paramMinerKnown.add(parts[1]);
+        }
+        // (b) red: nombres de la query de las peticiones registradas.
+        // El registro no guarda cuerpos (ver cabecera v3.10), así que
+        // de aquí solo salen nombres de query, no de cuerpos.
+        java.util.ArrayList<String> records = new java.util.ArrayList<>();
+        synchronized (networkRecords) { records.addAll(networkRecords); }
+        synchronized (cdpNetworkRecords) { records.addAll(cdpNetworkRecords); }
+        for (String rec : records) {
+            for (String u : paramMinerUrlsIn(rec)) {
+                String host = null;
+                try { host = Uri.parse(u).getHost(); } catch (Exception ignored) { }
+                if (host != null) paramMinerAllowedHosts.add(host);
+                String src = host == null ? "red" : ("red: " + host);
+                try {
+                    java.util.Set<String> names = Uri.parse(u).getQueryParameterNames();
+                    if (names != null) for (String n : names) paramMinerAddCandidate(n, src);
+                } catch (Exception ignored) { }
+            }
+        }
+        // (c) JSON visto por Cobertura (campos de scripts JSON).
+        for (String j : coverageJsonFields) paramMinerAddCandidate(j, "JSON visto");
+        // Descubrimiento en la página (formularios y JSON) vía JS.
+        // User-Agent y cookies se capturan aquí, en el hilo principal:
+        // llamar a métodos de WebView desde el hilo de fondo rompe.
+        final String ua = webView.getSettings().getUserAgentString();
+        final String cookies = android.webkit.CookieManager.getInstance().getCookie(paramMinerUrl);
+        String js = "JSON.stringify((function(){"
+                + "var out = {getParams: [], forms: [], jsonFields: []};"
+                + "try { new URLSearchParams(location.search).forEach(function(v, k){ if (out.getParams.indexOf(k) < 0) out.getParams.push(k); }); } catch(e){}"
+                + "for (var i = 0; i < document.forms.length; i++) { var f = document.forms[i]; var fs = [];"
+                + "for (var j = 0; j < f.elements.length; j++) { var el = f.elements[j]; if (el.name) fs.push({name: el.name, method: (f.method || 'get').toLowerCase()}); }"
+                + "out.forms.push(fs); }"
+                + "try { document.querySelectorAll('script[type=\"application/json\"], script[type=\"application/ld+json\"]').forEach(function(s){ try { var o = JSON.parse(s.textContent); Object.keys(o).forEach(function(k){ if (out.jsonFields.indexOf(k) < 0) out.jsonFields.push(k); }); } catch(e){} }); } catch(e){}"
+                + "return out; })())";
+        webView.evaluateJavascript(js, value -> {
+            if (!paramMinerRunning) return;
+            try {
+                org.json.JSONObject data = new org.json.JSONObject(unquote(value));
+                org.json.JSONArray params = data.optJSONArray("getParams");
+                if (params != null) for (int i = 0; i < params.length(); i++) { String p = params.optString(i); if (p != null && !p.isEmpty()) paramMinerKnown.add(p); }
+                org.json.JSONArray forms = data.optJSONArray("forms");
+                if (forms != null) {
+                    for (int i = 0; i < forms.length(); i++) {
+                        org.json.JSONArray fields = forms.optJSONArray(i);
+                        if (fields == null) continue;
+                        for (int j = 0; j < fields.length(); j++) {
+                            org.json.JSONObject field = fields.optJSONObject(j);
+                            if (field == null) continue;
+                            String name = field.optString("name");
+                            if (name == null || name.isEmpty()) continue;
+                            if ("post".equals(field.optString("method", "get"))) paramMinerAddOmitted(name + " (formulario POST)");
+                            else paramMinerKnown.add(name);
+                        }
+                    }
+                }
+                org.json.JSONArray jf = data.optJSONArray("jsonFields");
+                if (jf != null) for (int i = 0; i < jf.length(); i++) paramMinerAddCandidate(jf.optString(i), "JSON visto");
+            } catch (Exception ignored) { }
+            // (c) bundles y (d) lista común se resuelven en el hilo de
+            // fondo (descargan bundles), y ahí mismo se prueban.
+            final String fUa = ua;
+            final String fCookies = cookies;
+            new Thread(() -> runParamMinerTests(fUa, fCookies)).start();
+        });
+    }
+
+    private boolean paramMinerResponseChanged(int code, int len) {
+        if (paramMinerBaselineCode < 0) return false;
+        if (code != paramMinerBaselineCode) return true;
+        int diff = Math.abs(len - paramMinerBaselineLen);
+        int threshold = Math.max(64, paramMinerBaselineLen / 10);
+        return diff > threshold;
+    }
+
+    private void runParamMinerTests(String ua, String cookies) {
+        // (c) bundles JS: nombres en query, claves JSON y get/set.
+        if (jsBundlesJson != null) {
+            for (String bundleUrl : bundleUrls()) {
+                if (!paramMinerRunning) break;
+                if (paramMinerSource.size() >= PARAM_MINER_MAX_CANDIDATES) break;
+                String src = fetchBundleText(bundleUrl);
+                if (src == null) continue;
+                paramMinerExtractBundleNames(src);
+            }
+        }
+        // (d) lista corta embebida de nombres comunes.
+        for (String n : PARAM_MINER_COMMON) {
+            if (paramMinerSource.size() >= PARAM_MINER_MAX_CANDIDATES) break;
+            paramMinerAddCandidate(n, "lista común");
+        }
+        final java.util.ArrayList<String> candidates = new java.util.ArrayList<>(paramMinerSource.keySet());
+        if (candidates.isEmpty()) {
+            runOnUiThread(() -> {
+                paramMinerRunning = false;
+                paramMinerStatus = "Param Miner: sin candidatos ocultos (todo lo visible ya se conoce y las demás fuentes no aportaron nombres nuevos en esta página).";
+                termPrint("$ param-miner sin candidatos", Color.rgb(255, 205, 100));
+                restorePanelAfterScan();
+                if (activePanel.equals("PARAMMINER") || activePanel.equals("TERMINAL")) renderNow();
+            });
+            return;
+        }
+        paramMinerStatus = "Param Miner · canario «" + paramMinerCanary + "» · " + candidates.size() + " candidato(s) (máx. " + PARAM_MINER_MAX_CANDIDATES + ")" + (paramMinerOmitted > 0 ? " · " + paramMinerOmitted + " omitido(s) POST" : "") + " · línea base…";
+        runOnUiThread(() -> { if (activePanel.equals("PARAMMINER") || activePanel.equals("TERMINAL")) renderNow(); });
+        // Línea base: la página sin el parámetro.
+        String[] base = fzzProbeTimed(paramMinerUrl, ua, cookies);
+        if (!paramMinerRunning) return;
+        if (base == null) {
+            runOnUiThread(() -> {
+                paramMinerRunning = false;
+                paramMinerStatus = "Param Miner detenido: sin respuesta de línea base (timeout 10 s) en " + shortUrl(paramMinerUrl) + ".";
+                termPrint("$ param-miner sin línea base", Color.rgb(255, 120, 120));
+                restorePanelAfterScan();
+                if (activePanel.equals("PARAMMINER") || activePanel.equals("TERMINAL")) renderNow();
+            });
+            return;
+        }
+        paramMinerBaselineCode = Integer.parseInt(base[0]);
+        paramMinerBaselineLen = base[1].length();
+        for (String name : candidates) {
+            if (!paramMinerRunning) break;
+            final String fName = name;
+            final String fSource = paramMinerSource.get(name);
+            String probeUrl = urlWithParam(paramMinerUrl, name, paramMinerCanary);
+            String[] r = fzzProbeTimed(probeUrl, ua, cookies);
+            paramMinerRequests++;
+            if (r == null) {
+                paramMinerResults.put(name, "SIN RESPUESTA — timeout 10 s");
+                paramMinerEndpoint.put(name, probeUrl);
+                paramMinerIgnored++;
+                termPrint("$ param-miner «" + name + "» → sin respuesta", Color.rgb(255, 205, 100));
+            } else {
+                int code = Integer.parseInt(r[0]);
+                String body = r[1];
+                String evidence;
+                String status;
+                boolean reflected = body.contains(paramMinerCanary) || body.contains(Uri.encode(paramMinerCanary));
+                if (reflected) {
+                    evidence = snippetAround(body, paramMinerCanary);
+                    if (evidence.isEmpty()) evidence = snippetAround(body, Uri.encode(paramMinerCanary));
+                    status = "REFLEJADO — el canario aparece en la respuesta (HTTP " + code + ")";
+                    paramMinerReflected++;
+                    runOnUiThread(() -> {
+                        String finding = "[MEDIO] Param Miner: parámetro oculto «" + fName + "» refleja el canario en " + shortUrl(paramMinerUrl) + " (fuente: " + fSource + ")";
+                        paramMinerFindings.add(finding);
+                        addScanFindingKeyed("paramminer|reflect|" + fName, finding);
+                    });
+                } else if (paramMinerResponseChanged(code, body.length())) {
+                    // Confirmación: repetir la misma petición y exigir
+                    // el mismo cambio (respuesta consistente, no ruido).
+                    String[] r2 = fzzProbeTimed(probeUrl, ua, cookies);
+                    paramMinerRequests++;
+                    boolean confirmed = r2 != null && paramMinerResponseChanged(Integer.parseInt(r2[0]), r2[1].length());
+                    if (confirmed) {
+                        evidence = "HTTP base " + paramMinerBaselineCode + " → " + code + " · longitud base " + paramMinerBaselineLen + " B → " + body.length() + " B (confirmado al repetir)";
+                        status = "ACEPTADO — la respuesta cambia de forma consistente al añadir el parámetro";
+                        paramMinerAccepted++;
+                        runOnUiThread(() -> {
+                            String finding = "[MEDIO] Param Miner: parámetro oculto «" + fName + "» aceptado por el backend en " + shortUrl(paramMinerUrl) + " (fuente: " + fSource + ")";
+                            paramMinerFindings.add(finding);
+                            addScanFindingKeyed("paramminer|accepted|" + fName, finding);
+                        });
+                    } else {
+                        evidence = "HTTP base " + paramMinerBaselineCode + " → " + code + " · longitud base " + paramMinerBaselineLen + " B → " + body.length() + " B (no se repitió al confirmar: ruido)";
+                        status = "IGNORADO — cambio no consistente al repetir la petición";
+                        paramMinerIgnored++;
+                    }
+                } else {
+                    evidence = "HTTP " + code + " · longitud " + body.length() + " B (igual que la línea base " + paramMinerBaselineCode + " / " + paramMinerBaselineLen + " B)";
+                    status = "IGNORADO — la respuesta no cambia al añadir el parámetro";
+                    paramMinerIgnored++;
+                }
+                paramMinerResults.put(name, status);
+                paramMinerEvidence.put(name, evidence);
+                paramMinerEndpoint.put(name, probeUrl);
+                termPrint("$ param-miner «" + name + "» → " + status.split(" — ")[0], status.startsWith("REFLEJADO") || status.startsWith("ACEPTADO") ? Color.rgb(255, 205, 100) : Color.rgb(215, 220, 230));
+            }
+            runOnUiThread(() -> { if (activePanel.equals("PARAMMINER") || activePanel.equals("TERMINAL") || activePanel.equals("REPORTE")) renderNow(); });
+            try { Thread.sleep(PARAM_MINER_PAUSE_MS); } catch (InterruptedException ignored) { }
+        }
+        runOnUiThread(() -> {
+            if (!paramMinerRunning) return;
+            paramMinerRunning = false;
+            paramMinerStatus = "Param Miner terminado · canario «" + paramMinerCanary + "» · candidatos: " + candidates.size()
+                    + " · reflejados: " + paramMinerReflected + " · aceptados: " + paramMinerAccepted
+                    + " · ignorados: " + paramMinerIgnored + " · omitidos POST: " + paramMinerOmitted
+                    + " · peticiones: " + paramMinerRequests;
+            termPrint("$ param-miner terminado · reflejados " + paramMinerReflected + " · aceptados " + paramMinerAccepted + " · ignorados " + paramMinerIgnored, paramMinerReflected + paramMinerAccepted > 0 ? Color.rgb(255, 205, 100) : Color.rgb(105, 205, 150));
+            restorePanelAfterScan();
+            if (activePanel.equals("PARAMMINER") || activePanel.equals("TERMINAL") || activePanel.equals("REPORTE")) renderNow();
+        });
+    }
+
+    private String buildParamMinerReportText() {
+        StringBuilder out = new StringBuilder();
+        out.append("BrowserDebug · reporte Param Miner v3.10\n");
+        out.append("URL: ").append(paramMinerUrl == null ? "sin página" : paramMinerUrl).append("\n");
+        out.append("Fecha: ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date())).append("\n");
+        out.append("Canario aleatorio: ").append(paramMinerCanary == null ? "-" : paramMinerCanary).append("\n");
+        out.append("Línea base: HTTP ").append(paramMinerBaselineCode).append(" · ").append(paramMinerBaselineLen).append(" B\n");
+        out.append("Resumen: candidatos ").append(paramMinerSource.size()).append(" · reflejados ").append(paramMinerReflected)
+           .append(" · aceptados ").append(paramMinerAccepted).append(" · ignorados ").append(paramMinerIgnored)
+           .append(" · omitidos POST ").append(paramMinerOmitted).append(" · peticiones ").append(paramMinerRequests).append("\n\n");
+        out.append("Por parámetro:\n");
+        for (java.util.Map.Entry<String, String> e : paramMinerResults.entrySet()) {
+            String s = paramMinerSource.get(e.getKey());
+            out.append("• ").append(e.getKey()).append(" [").append(s == null ? "?" : s).append("]: ").append(e.getValue()).append("\n");
+            out.append("  endpoint: ").append(paramMinerEndpoint.get(e.getKey())).append("\n");
+            String ev = paramMinerEvidence.get(e.getKey());
+            if (ev != null) out.append("  evidencia: ").append(ev).append("\n");
+        }
+        if (!paramMinerOmittedList.isEmpty()) {
+            out.append("\nOmitidos (POST, no enviados):\n");
+            for (String o : paramMinerOmittedList) out.append("• ").append(o).append("\n");
+        }
+        if (!paramMinerFindings.isEmpty()) {
+            out.append("\nHallazgos:\n");
+            for (String f : paramMinerFindings) out.append("• ").append(f).append("\n");
+        }
+        out.append("\nNota: solo GET contra la página actual con un canario benigno; no se enviaron formularios POST, de pago ni de login, y no se modificó nada en el backend.\n");
+        return out.toString();
+    }
+
+    private String buildParamMinerReportJson() {
+        try {
+            org.json.JSONObject root = new org.json.JSONObject();
+            root.put("app", "BrowserDebug");
+            root.put("version", "3.10");
+            root.put("tool", "param-miner");
+            root.put("url", paramMinerUrl == null ? "" : paramMinerUrl);
+            root.put("date", new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date()));
+            root.put("canary", paramMinerCanary == null ? "" : paramMinerCanary);
+            org.json.JSONObject baseline = new org.json.JSONObject();
+            baseline.put("code", paramMinerBaselineCode);
+            baseline.put("length", paramMinerBaselineLen);
+            root.put("baseline", baseline);
+            org.json.JSONObject summary = new org.json.JSONObject();
+            summary.put("candidates", paramMinerSource.size());
+            summary.put("reflected", paramMinerReflected);
+            summary.put("accepted", paramMinerAccepted);
+            summary.put("ignored", paramMinerIgnored);
+            summary.put("omittedPost", paramMinerOmitted);
+            summary.put("requests", paramMinerRequests);
+            root.put("summary", summary);
+            org.json.JSONArray results = new org.json.JSONArray();
+            for (java.util.Map.Entry<String, String> e : paramMinerResults.entrySet()) {
+                org.json.JSONObject row = new org.json.JSONObject();
+                row.put("name", e.getKey());
+                row.put("source", paramMinerSource.get(e.getKey()) == null ? "" : paramMinerSource.get(e.getKey()));
+                row.put("status", e.getValue());
+                row.put("endpoint", paramMinerEndpoint.get(e.getKey()) == null ? "" : paramMinerEndpoint.get(e.getKey()));
+                if (paramMinerEvidence.get(e.getKey()) != null) row.put("evidence", paramMinerEvidence.get(e.getKey()));
+                results.put(row);
+            }
+            root.put("results", results);
+            org.json.JSONArray omitted = new org.json.JSONArray();
+            for (String o : paramMinerOmittedList) omitted.put(o);
+            root.put("omittedPost", omitted);
+            org.json.JSONArray findings = new org.json.JSONArray();
+            for (String f : paramMinerFindings) findings.put(f);
+            root.put("findings", findings);
+            return root.toString(2);
+        } catch (Exception e) { return "{\"error\":\"no se pudo generar el JSON: " + e.getMessage() + "\"}"; }
+    }
+
+    private void exportParamMinerReport(boolean asJson) {
+        String text = asJson ? buildParamMinerReportJson() : buildParamMinerReportText();
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_SUBJECT, "BrowserDebug · reporte Param Miner v3.10");
+        intent.putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(intent, "Exportar reporte Param Miner (" + (asJson ? "json" : "txt") + ")"));
     }
 
     private void showAutofillSection() {
@@ -3394,6 +4501,7 @@ public class MainActivity extends Activity {
         if (scanWafNote != null) addPanelText("Cobertura / WAF\n• " + scanWafNote + " (cobertura del escaneo, no un hallazgo)", Color.rgb(215, 220, 230));
         // v3.5 (FZZ): resumen de la comprobación segura en el panel.
         if (fzzReconDone || fzzSafeExecuted) addPanelText("FZZ · comprobación segura\n• Recon: " + (fzzReconProfile == null ? "pendiente" : fzzReconProfile) + "\n• Solicitudes: " + fzzSafeRequests + " · indicadores: " + fzzFindings.size() + " (alta " + fzzConfidenceCount("alta") + " · media " + fzzConfidenceCount("media") + " · baja " + fzzConfidenceCount("baja") + ")", Color.rgb(215, 220, 230));
+        if (paramMinerUrl != null && (!paramMinerResults.isEmpty() || paramMinerStatus != null)) addPanelText("Param Miner\n• " + (paramMinerStatus == null ? "sin escaneo" : paramMinerStatus), Color.rgb(215, 220, 230));
         addPanelButton("Copiar reporte", v -> {
             String text = buildReportText();
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -3524,6 +4632,19 @@ public class MainActivity extends Activity {
         if (!intruderFindings.isEmpty()) {
             out.append("Del Intruso:\n");
             for (String f : intruderFindings) out.append("- ").append(f).append("\n");
+            out.append("\n");
+        }
+        if (paramMinerUrl != null && (!paramMinerResults.isEmpty() || paramMinerStatus != null)) {
+            out.append("Param Miner (v3.10):\n");
+            out.append("URL: ").append(paramMinerUrl).append(" · canario: ").append(paramMinerCanary == null ? "-" : paramMinerCanary).append("\n");
+            out.append("Línea base: HTTP ").append(paramMinerBaselineCode).append(" · ").append(paramMinerBaselineLen).append(" B · solicitudes: ").append(paramMinerRequests).append("\n");
+            for (java.util.Map.Entry<String, String> e : paramMinerResults.entrySet()) {
+                String s = paramMinerSource.get(e.getKey());
+                out.append("- ").append(e.getKey()).append(" [").append(s == null ? "?" : s).append("]: ").append(e.getValue()).append("\n");
+                String ev = paramMinerEvidence.get(e.getKey());
+                if (ev != null) out.append("  evidencia: ").append(ev).append("\n");
+            }
+            if (!paramMinerOmittedList.isEmpty()) out.append("Omitidos POST: ").append(android.text.TextUtils.join(", ", paramMinerOmittedList)).append("\n");
             out.append("\n");
         }
         out.append("Nota: las pruebas se hicieron desde el teléfono contra el objetivo cargado. Los hallazgos de ejecución XSS se confirmaron con alert capturado; los de reflejo o error requieren confirmación manual.");
@@ -4247,6 +5368,11 @@ public class MainActivity extends Activity {
         addPanelButton("Solicitudes · volcar peticiones recientes", v -> termDumpNetwork());
         addPanelButton("Repetidor · enviar petición actual", v -> sendRepeaterRequest());
         addPanelButton("OWASP · escaneo automático completo", v -> startScan());
+        addPanelButton(autoScanOnLoad ? "● Auto-escanear al cargar: ACTIVADO" : "○ Auto-escanear al cargar: desactivado", v -> { autoScanOnLoad = !autoScanOnLoad; if (autoScanOnLoad) lastAutoScanUrl = null; savePanelPrefs(); termPrint("$ auto-xss al cargar " + (autoScanOnLoad ? "ACTIVADO (canario aleatorio por escaneo)" : "desactivado"), autoScanOnLoad ? Color.rgb(105, 205, 150) : Color.LTGRAY); renderNow(); });
+        addPanelButton(autoXssRunning ? "Detener auto-XSS" : "OWASP · auto-XSS (canario aleatorio)", v -> { if (autoXssRunning) stopAutoXssScan(); else startAutoXssScan(false); });
+        if (autoXssStatus != null) addPanelText(autoXssStatus, Color.WHITE);
+        addPanelButton(paramMinerRunning ? "Detener Param Miner" : "Param Miner · descubrir parámetros ocultos", v -> { if (paramMinerRunning) stopParamMiner(); else startParamMiner(); });
+        if (paramMinerStatus != null) addPanelText(paramMinerStatus, Color.WHITE);
         addPanelButton("JS y bundles · analizar y generar payloads", v -> termRunJs());
         addPanelButton("Recon · DNS, mapa y tecnologías", v -> termRunRecon());
         addPanelButton("VPN · comprobar estado del túnel", v -> termCheckVpn());
