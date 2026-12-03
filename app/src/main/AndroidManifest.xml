@@ -1,6 +1,34 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Registro del dispositivo (v1.1.0, sin root): cada módulo pide su
+         permiso explícito y solo registra eventos (línea de tiempo), nunca
+         contenido de otras apps. Los permisos especiales (acceso a uso,
+         escucha de notificaciones) se conceden desde Ajustes, no aquí. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- QUERY_ALL_PACKAGES solo para listar las apps instaladas y sus
+         permisos en el módulo Sistema. La app no se distribuye por Play
+         (prototipo, instalación directa); sin este permiso la lista sale
+         filtrada por visibilidad de paquetes. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Visibilidad de paquetes (Android 11+): sin esto no se puede detectar
          ni lanzar Tailscale, Cloudflare One Agent ni 1.1.1.1. No se pide
          QUERY_ALL_PACKAGES: solo estos tres paquetes concretos. -->
@@ -29,5 +57,34 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true">
         </activity>
+        <!-- Registro del dispositivo (v1.1.0): servicio en primer plano con
+             notificación persistente. Tipos location (GPS) y dataSync
+             (resto de colectores). Solo registra mientras el usuario lo
+             tiene activado por módulo. -->
+        <service
+            android:name=".DeviceRecorderService"
+            android:foregroundServiceType="location|dataSync"
+            android:exported="false" />
+        <!-- Escucha de notificaciones (v1.1.0): clase anidada de
+             DeviceEventReceiver. Solo registra el paquete y la hora
+             (recibida/descartada). NUNCA título, texto ni contenido.
+             Se activa desde Ajustes → Acceso a notificaciones. -->
+        <service
+            android:name=".DeviceEventReceiver$DeviceNotificationListener"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <!-- Arranque (v1.1.0): registra el arranque del sistema en la línea
+             de tiempo y reanuda el registro si estaba activado al apagar. -->
+        <receiver
+            android:name=".DeviceBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

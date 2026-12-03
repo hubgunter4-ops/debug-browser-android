@@ -34,6 +34,22 @@ Android WebView browser with URL/search field, back/forward controls, and debugg
   - **Content-Security-Policy:** lee las cabeceras de respuesta de la URL actual (petición propia de la app) y señala si no hay CSP o si contiene configuraciones débiles (`unsafe-inline`, `unsafe-eval`, `data:` en script-src, comodines `*`, falta de script-src/default-src), e indica si hay una CSP en modo report-only.
   - **Cookies · HttpOnly:** parsea las cabeceras `Set-Cookie` de la respuesta y muestra por cookie si tiene HttpOnly, Secure y SameSite, con el conteo de cuántas tienen HttpOnly; las que no lo tienen pueden ser robadas con `document.cookie` si hay un XSS exitoso.
 
+- **Registro del dispositivo (v1.1.0, pestaña «Dispositivo»):** línea de tiempo de eventos del propio teléfono, sin root, todo local y sin subir nada. Cada módulo tiene su propia tarjeta con su interruptor, su estado y sus botones (iniciar/detener, ver últimas, exportar). Un servicio en primer plano con notificación persistente hace el registro continuo; cada acción dentro del registrador (iniciar, detener, exportar, borrar) queda auditada en la misma línea de tiempo con hash encadenado SHA-256 verificable.
+  - **Sensores y ubicación:** GPS (latitud, longitud, precisión, proveedor), acelerómetro, giroscopio, luz y proximidad, con registro por tiempo (instantánea cada 10 s).
+  - **Batería y eventos:** nivel y carga en el tiempo, pantalla on/off, bloqueo/desbloqueo, arranque, USB/cargador conectado, modo avión, cambio de hora/zona.
+  - **Red en el tiempo:** escaneos WiFi periódicos (SSID, señal y canal, sin BSSID), Bluetooth cercano (nombre, clase y señal, sin MAC), señal celular y cambios de conexión.
+  - **Notificaciones y uso de apps:** qué app está en primer plano y qué notificaciones llegan, con permiso especial. Solo se registra el paquete y la hora: NUNCA el título, el texto ni ningún contenido de la notificación.
+  - **Sistema:** CPU, memoria y temperatura en el tiempo, apps instaladas y sus permisos (con detección de cambios de permisos).
+  - **Broadcasts del sistema:** arranque, pantalla on/off, bloqueo/desbloqueo, batería, cargador, USB, modo avión, cambio de hora/zona, cambio de red.
+  - **Apps y paquetes:** app en primer plano, lanzamientos, tiempo de uso, instalación, actualización, desinstalación y cambio de permisos, con registros de PRIMER Y SEGUNDO PLANO (transiciones foreground/background con UsageEvents, no solo primer plano).
+  - **Ajustes:** brillo, volumen, modo avión, WiFi/datos on/off, cuando cambian.
+  - **Archivos y contenido:** cambios en MediaStore (imágenes, vídeo, audio, descargas) con nombre y hora, y en la carpeta externa propia de la app. No se lee el contenido de ningún archivo.
+  - **Red por app:** datos usados por app (RX/TX) y cambios de conexión, con permiso de acceso a uso.
+  - **Auditoría propia:** cada acción dentro del registrador — exportar, borrar, reenviar — con fecha, hora y resultado, en una sola línea de tiempo, con hash encadenado y verificación de la cadena; export en CSV/JSON (compartir por intent, como los demás reportes).
+  - **Límite:** es una línea de tiempo de eventos, no el contenido de otras apps. No se registra texto de notificaciones, cuerpos de mensajes, contenido de archivos, teclas ni audio. Cada módulo va detrás de su permiso explícito y con flujo en la app que lleva a Ajustes cuando el permiso es especial (acceso a uso, escucha de notificaciones, ubicación). La ubicación en segundo plano solo se usa mientras el registro está activo.
+  - **Versión:** versionName 1.1.0 (versionCode 24) por decisión del autor; la numeración de la app estaba en 3.10 y se reinicia aquí.
+
+
 This is an Android Studio source project, not a built APK. A proprietary commercial-license template is included as `LICENSE-COMERCIAL.txt`; it must be completed and legally reviewed before distribution. The template is not a signed commercial agreement, and it does not provide in-app activation, subscriptions, or payment handling.
 
 ## Build

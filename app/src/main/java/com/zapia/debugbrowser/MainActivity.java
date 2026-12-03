@@ -32,6 +32,12 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.Manifest;
+import android.app.AlertDialog;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.provider.Settings;
 import android.widget.Toast;
 
 import com.airbnb.lottie.LottieAnimationView;
@@ -51,6 +57,11 @@ public class MainActivity extends Activity {
     private LinearLayout panelContent;
     private TextView status;
     private String activePanel = "CONSOLA";
+    // Registro del dispositivo (v1.1.0): instancia perezosa del manager
+    // (solo lectura desde el panel) y último resultado de la verificación
+    // de la cadena de hash.
+    private DeviceRegistryManager deviceManager;
+    private String deviceChainStatus;
     // Paleta azul neón (v3.1): un solo sitio para los colores de la barra
     // de herramientas y de los títulos de sección de las herramientas.
     // NEON_BLUE es el acento principal; la pestaña activa lleva fondo
@@ -542,7 +553,7 @@ public class MainActivity extends Activity {
         tools.addView(panelToggle, new LinearLayout.LayoutParams(dp(72), dp(38)));
         addTool(tools, "CONSOLA", "Consola"); addTool(tools, "RED", "Solicitudes"); addTool(tools, "REPETIDOR", "Repetidor");
         addTool(tools, "OWASP", "OWASP"); addTool(tools, "JS", "JS y bundles"); addTool(tools, "RECON", "Recon");
-        addTool(tools, "VPN", "VPN"); addTool(tools, "REPORTE", "Reporte"); addTool(tools, "TERMINAL", "Terminal"); addTool(tools, "PARAMMINER", "Param Miner");
+        addTool(tools, "VPN", "VPN"); addTool(tools, "REPORTE", "Reporte"); addTool(tools, "TERMINAL", "Terminal"); addTool(tools, "PARAMMINER", "Param Miner"); addTool(tools, "DISPOSITIVO", "Dispositivo");
         HorizontalScrollView toolScroll = new HorizontalScrollView(this); toolScroll.setHorizontalScrollBarEnabled(true); toolScrollView = toolScroll; toolScroll.addView(tools); root.addView(toolScroll, new LinearLayout.LayoutParams(-1, dp(42)));
 
         LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setBackgroundColor(Color.rgb(15,17,21));
@@ -850,6 +861,8 @@ public class MainActivity extends Activity {
             showReconPanel();
         } else if (activePanel.equals("PARAMMINER")) {
             showParamMinerPanel();
+        } else if (activePanel.equals("DISPOSITIVO")) {
+            showDevicePanel();
         } else if (activePanel.equals("REPORTE")) {
             showReportPanel();
         } else if (activePanel.equals("TERMINAL")) {
@@ -5340,6 +5353,244 @@ public class MainActivity extends Activity {
         return "<img src=x onerror=alert(document.domain)>";
     }
 
+    // ---------- Registro del dispositivo (v1.1.0, sin root) ----------
+    // Línea de tiempo de eventos del propio teléfono. El registro continuo
+    // lo hace DeviceRecorderService (primer plano); aquí solo se muestra,
+    // se enciende/apaga por módulo y se exporta. Todo local, sin subir
+    // nada; nunca se guarda el contenido de otras apps.
+    private static final int DEVICE_PERM_REQUEST = 9101;
+
+    private DeviceRegistryManager deviceManager;
+    private String deviceChainStatus;
+
+    private DeviceRegistryManager deviceManager() {
+        if (deviceManager == null) deviceManager = new DeviceRegistryManager(this);
+        return deviceManager;
+    }
+
+    private void deviceAudit(String action, String result) {
+        try { new DeviceEventStore(this).audit(action, result); } catch (Exception ignored) { }
+    }
+
+    private void deviceShareText(String subject, String text) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType("text/plain");
+        intent.putExtra(Intent.EXTRA_SUBJECT, subject);
+        intent.putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(intent, subject));
+    }
+
+    private String deviceEventLine(DeviceEventStore.Event e) {
+        String ts = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date(e.ts));
+        String d = e.detail == null ? "" : e.detail;
+        if (d.length() > 140) d = d.substring(0, 140) + "…";
+        return ts + " · " + e.type + " · " + d;
+    }
+
+    private void deviceToggleModule(String module) {
+        boolean on = !DeviceRecorderService.isModuleEnabled(this, module);
+        DeviceRecorderService.setModuleEnabled(this, module, on);
+        deviceAudit("modulo_" + module, on ? "activado" : "desactivado");
+        // Si está grabando, reinicia el servicio para que los colectores
+        // relean los interruptores.
+        if (DeviceRecorderService.isRunning()) {
+            DeviceRecorderService.stopRecording(this);
+            DeviceRecorderService.startRecording(this);
+        }
+        renderNow();
+    }
+
+    private void deviceModuleCard(String module, String title, String desc) {
+        boolean on = DeviceRecorderService.isModuleEnabled(this, module);
+        addPanelText(title, Color.WHITE);
+        addPanelText(desc, Color.LTGRAY);
+        addPanelButton((on ? "● " : "○ ") + title + ": " + (on ? "ACTIVADO" : "desactivado"), v -> deviceToggleModule(module));
+        int n = 0;
+        try { n = deviceManager().count(module); } catch (Exception ignored) { }
+        addPanelText(n == 0 ? "Sin eventos todavía." : n + " evento(s) registrados.", Color.rgb(215, 220, 230));
+        try {
+            List<DeviceEventStore.Event> last = deviceManager().recent(module, 3);
+            for (DeviceEventStore.Event e : last) addPanelText("  " + deviceEventLine(e), Color.rgb(150, 155, 165));
+        } catch (Exception ignored) { }
+    }
+
+    private void requestDevicePermissions() {
+        ArrayList<String> want = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.ACCESS_FINE_LOCATION);
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.BLUETOOTH_SCAN);
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.BLUETOOTH_CONNECT);
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.POST_NOTIFICATIONS);
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.READ_MEDIA_IMAGES);
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.READ_MEDIA_VIDEO);
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.READ_MEDIA_AUDIO);
+        } else if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            want.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+        }
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) want.add(Manifest.permission.READ_PHONE_STATE);
+        if (want.isEmpty()) {
+            Toast.makeText(this, "Todos los permisos en tiempo de ejecución ya están concedidos", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        requestPermissions(want.toArray(new String[0]), DEVICE_PERM_REQUEST);
+    }
+
+    private void exportInstalledAppsCsv() {
+        StringBuilder out = new StringBuilder("package,version,permissions_granted\n");
+        int n = 0;
+        try {
+            List<PackageInfo> pkgs = getPackageManager().getInstalledPackages(PackageManager.GET_PERMISSIONS);
+            n = pkgs.size();
+            for (PackageInfo p : pkgs) {
+                StringBuilder perms = new StringBuilder();
+                if (p.requestedPermissions != null) {
+                    for (int i = 0; i < p.requestedPermissions.length; i++) {
+                        if (p.requestedPermissionsFlags != null && i < p.requestedPermissionsFlags.length && (p.requestedPermissionsFlags[i] & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) {
+                            if (perms.length() > 0) perms.append(';');
+                            perms.append(p.requestedPermissions[i].replace("android.permission.", ""));
+                        }
+                    }
+                }
+                out.append(p.packageName).append(',').append(p.versionName == null ? "" : p.versionName).append(",\"").append(perms.toString().replace("\"", "\"\"")).append("\"\n");
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo leer las apps instaladas: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
+        deviceAudit("exportar_apps", n + " apps instaladas");
+        deviceShareText("BrowserDebug · apps instaladas", out.toString());
+    }
+
+    private void snapshotPermissionsNow() {
+        try {
+            Map<String, String> current = new TreeMap<>();
+            List<PackageInfo> pkgs = getPackageManager().getInstalledPackages(PackageManager.GET_PERMISSIONS);
+            for (PackageInfo p : pkgs) {
+                TreeSet<String> granted = new TreeSet<>();
+                if (p.requestedPermissions != null) {
+                    for (int i = 0; i < p.requestedPermissions.length; i++) {
+                        if (p.requestedPermissionsFlags != null && i < p.requestedPermissionsFlags.length && (p.requestedPermissionsFlags[i] & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) granted.add(p.requestedPermissions[i].replace("android.permission.", ""));
+                    }
+                }
+                StringBuilder joined = new StringBuilder();
+                for (String g : granted) { if (joined.length() > 0) joined.append(','); joined.append(g); }
+                current.put(p.packageName, joined.toString());
+            }
+            DeviceEventStore st = new DeviceEventStore(this);
+            List<String> changes = st.snapshotPermissions(current);
+            st.audit("instantanea_permisos", changes.isEmpty() ? "sin cambios (" + current.size() + " apps)" : changes.size() + " cambio(s)");
+            Toast.makeText(this, changes.isEmpty() ? "Permisos sin cambios (" + current.size() + " apps)" : changes.size() + " cambio(s) de permisos", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo leer los permisos: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        renderNow();
+    }
+
+    private void showDevicePanel() {
+        addPanelText("Registro del dispositivo · sin root", NEON_BLUE_HEADING);
+        addPanelText("Línea de tiempo de eventos del propio teléfono. Todo local, sin subir nada. Nunca se registra el contenido de otras apps: ni texto de notificaciones, ni mensajes, ni contenido de archivos, ni teclas, ni audio.", Color.LTGRAY);
+        boolean rec = DeviceRecorderService.isRunning();
+        int total = 0;
+        try { total = deviceManager().count(null); } catch (Exception ignored) { }
+        addPanelText(rec ? "● GRABANDO · " + total + " evento(s) en total" : "○ Detenido · " + total + " evento(s) en total", rec ? Color.rgb(105, 205, 150) : Color.LTGRAY);
+        if (rec) {
+            addPanelButton("■ Detener registro", v -> {
+                DeviceRecorderService.stopRecording(this);
+                deviceAudit("registro", "detenido");
+                Toast.makeText(this, "Registro del dispositivo detenido", Toast.LENGTH_SHORT).show();
+                renderNow();
+            });
+        } else {
+            addPanelButton("▶ Iniciar registro", v -> {
+                DeviceRecorderService.startRecording(this);
+                deviceAudit("registro", "iniciado");
+                Toast.makeText(this, "Registro del dispositivo iniciado", Toast.LENGTH_SHORT).show();
+                renderNow();
+            });
+        }
+        // Permisos: cada módulo va detrás de su permiso; los especiales
+        // (acceso a uso, escucha de notificaciones) se conceden en Ajustes.
+        addPanelText("Permisos", Color.WHITE);
+        StringBuilder perm = new StringBuilder();
+        perm.append("Ubicación: ").append(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ? "SÍ" : "no");
+        perm.append(" · Uso de apps: ").append(DeviceRecorderService.isUsageAccessGranted(this) ? "SÍ" : "no");
+        perm.append(" · Notificaciones: ").append(DeviceRecorderService.isNotificationListenerEnabled(this) ? "SÍ" : "no");
+        addPanelText(perm.toString(), Color.rgb(215, 220, 230));
+        addPanelButton("Pedir permisos (ubicación, Bluetooth, medios, teléfono)", v -> requestDevicePermissions());
+        addPanelButton("Permitir acceso a uso (Ajustes)", v -> { try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); } catch (Exception e) { Toast.makeText(this, "No se pudo abrir Ajustes", Toast.LENGTH_SHORT).show(); } });
+        addPanelButton("Activar escucha de notificaciones (Ajustes)", v -> { try { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); } catch (Exception e) { Toast.makeText(this, "No se pudo abrir Ajustes", Toast.LENGTH_SHORT).show(); } });
+
+        deviceModuleCard(DeviceRegistryManager.MODULE_SENSORS, "Sensores y ubicación", "GPS (latitud, longitud, precisión), acelerómetro, giroscopio, luz y proximidad, con registro por tiempo.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_BATTERY, "Batería y eventos", "Nivel y carga en el tiempo, pantalla on/off, bloqueo/desbloqueo, arranque, USB/cargador conectado.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_NETWORK, "Red en el tiempo", "Escaneos WiFi periódicos (SSID, señal y canal, sin BSSID), Bluetooth cercano y señal celular.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_NOTIFICATIONS, "Notificaciones", "Qué notificaciones llegan (solo paquete y hora; nunca título ni texto). Requiere activar la escucha en Ajustes.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_APP_USAGE, "Uso de apps · primer y segundo plano", "App en primer plano, transiciones a segundo plano y tiempo de uso. Requiere acceso a uso.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_SYSTEM, "Sistema", "CPU, memoria y temperatura en el tiempo, apps instaladas y sus permisos.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_APPS, "Apps y paquetes", "Lanzamientos, instalación, actualización, desinstalación y cambios de permisos.");
+        addPanelButton("Instantánea de permisos ahora", v -> snapshotPermissionsNow());
+        addPanelButton("Exportar apps instaladas (CSV)", v -> exportInstalledAppsCsv());
+        deviceModuleCard(DeviceRegistryManager.MODULE_BROADCASTS, "Broadcasts del sistema", "Arranque, pantalla on/off, bloqueo/desbloqueo, batería, cargador, USB, modo avión, cambio de hora/zona y de red.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_SETTINGS, "Ajustes", "Brillo, volumen, modo avión, WiFi/datos on/off, cuando cambian.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_FILES, "Archivos y contenido", "Cambios en MediaStore (nombre y hora) y en la carpeta externa propia. Nunca se lee el contenido de los archivos.");
+        deviceModuleCard(DeviceRegistryManager.MODULE_APP_NETWORK, "Red por app", "Datos usados por app (RX/TX) y cambios de conexión. Requiere acceso a uso.");
+
+        // Auditoría propia: cada acción dentro del registrador queda en la
+        // misma línea de tiempo, con hash encadenado verificable.
+        addPanelText("Auditoría propia", Color.WHITE);
+        addPanelText("Cada acción dentro del registrador (iniciar, detener, exportar, borrar) queda registrada con fecha, hora y resultado, en una sola línea de tiempo con hash encadenado SHA-256.", Color.LTGRAY);
+        if (deviceChainStatus != null) addPanelText(deviceChainStatus, deviceChainStatus.contains("ÍNTEGRA") ? Color.rgb(105, 205, 150) : Color.rgb(255, 120, 120));
+        addPanelButton("Verificar cadena de hash", v -> {
+            boolean ok = false;
+            try { ok = deviceManager().verifyChain(); } catch (Exception ignored) { }
+            deviceChainStatus = ok ? "Cadena verificada: ÍNTEGRA" : "Cadena verificada: ROTA (hay eventos alterados o corruptos)";
+            deviceAudit("verificar_cadena", ok ? "íntegra" : "rota");
+            renderNow();
+        });
+        addPanelButton("Exportar todo (CSV)", v -> { deviceShareText("BrowserDebug · registro del dispositivo (csv)", deviceManager().exportCsv(null)); deviceAudit("exportar", "csv completo"); });
+        addPanelButton("Exportar todo (JSON)", v -> { deviceShareText("BrowserDebug · registro del dispositivo (json)", deviceManager().exportJson(null)); deviceAudit("exportar", "json completo"); });
+        addPanelButton("Borrar todo el registro", v -> {
+            new AlertDialog.Builder(this)
+                .setTitle("Borrar registro del dispositivo")
+                .setMessage("Se borran todos los eventos de todos los módulos. La propia acción de borrado queda auditada como un evento nuevo.")
+                .setPositiveButton("Borrar", (d, w) -> {
+                    int n = 0;
+                    try { n = deviceManager().clearAll(); } catch (Exception ignored) { }
+                    deviceAudit("borrar_todo", n + " eventos eliminados");
+                    Toast.makeText(this, n + " eventos eliminados", Toast.LENGTH_SHORT).show();
+                    renderNow();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+        });
+        // Actualización en vivo mientras la pestaña está visible (cada 5 s).
+        if (panelContent != null) panelContent.postDelayed(() -> { if ("DISPOSITIVO".equals(activePanel)) requestRender(); }, 5000);
+    }
+
+    private void termRunDevice() {
+        try {
+            List<DeviceEventStore.Event> last = deviceManager().recent(null, 10);
+            termPrint("$ dispositivo · " + deviceManager().count(null) + " evento(s) · grabando: " + (DeviceRecorderService.isRunning() ? "SÍ" : "no"), NEON_BLUE);
+            if (last.isEmpty()) termPrint("  sin eventos todavía", Color.LTGRAY);
+            for (DeviceEventStore.Event e : last) termPrint("  " + deviceEventLine(e), Color.rgb(215, 220, 230));
+        } catch (Exception e) {
+            termPrint("$ dispositivo · error: " + e.getMessage(), Color.rgb(255, 120, 120));
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == DEVICE_PERM_REQUEST) {
+            int granted = 0;
+            for (int r : grantResults) if (r == PackageManager.PERMISSION_GRANTED) granted++;
+            Toast.makeText(this, "Permisos del registro: " + granted + "/" + grantResults.length + " concedidos", Toast.LENGTH_SHORT).show();
+            renderNow();
+        }
+    }
+
     // ---------- Terminal de ejecución (v3.2) ----------
     private void termPrint(String text, int color) {
         synchronized (terminalLines) {
@@ -5377,6 +5628,7 @@ public class MainActivity extends Activity {
         addPanelButton("Recon · DNS, mapa y tecnologías", v -> termRunRecon());
         addPanelButton("VPN · comprobar estado del túnel", v -> termCheckVpn());
         addPanelButton("Reporte · generar y resumir", v -> termRunReport());
+        addPanelButton("Dispositivo · volcar eventos recientes", v -> termRunDevice());
         addPanelButton("Limpiar terminal", v -> { synchronized (terminalLines) { terminalLines.clear(); terminalColors.clear(); } if (terminalView != null) terminalView.setText(""); renderNow(); });
         // v3.8 (solo DEBUG): forzar un crash nativo para probar el lector
         // de tombstones. SIGSEGV (11) mata el proceso al instante; al
