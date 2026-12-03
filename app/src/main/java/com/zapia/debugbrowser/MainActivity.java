@@ -5360,9 +5360,6 @@ public class MainActivity extends Activity {
     // nada; nunca se guarda el contenido de otras apps.
     private static final int DEVICE_PERM_REQUEST = 9101;
 
-    private DeviceRegistryManager deviceManager;
-    private String deviceChainStatus;
-
     private DeviceRegistryManager deviceManager() {
         if (deviceManager == null) deviceManager = new DeviceRegistryManager(this);
         return deviceManager;
